@@ -6,6 +6,8 @@ import os
 import re
 import uuid
 
+import ideas_track as track
+
 PRIORITIES = ["None", "Low", "Medium", "High"]
 
 COLORS = [
@@ -38,6 +40,31 @@ ITEM_DEFAULTS = {
     "claude_run": None,       # id of the Claude Code session working on it; cleared when that finishes
     "agent": None,            # which coding agent it was last sent to ("claude", "codex", "openrouter")
     "images": (),             # file names in Store.images_dir (always replaced, never mutated)
+    "amount": None,           # Expenses: how much it cost
+    "spent_on": None,         # Expenses: the day it was spent (YYYY-MM-DD); the day it was added if unset
+}
+
+# Lists every user has, which can't be deleted or renamed.  kind -> how a new one starts out.
+BUILTIN_LISTS = {
+    "shopping": {"name": "Shopping", "color": "green"},
+    "expenses": {"name": "Expenses", "color": "orange"},
+}
+
+PACKAGE_DEFAULTS = {
+    "number": "",
+    "carrier": "other",       # a key of ideas_track.CARRIERS
+    "name": "",               # what's in it, if the user said
+    "created": None,
+    "state": None,            # last status read: pending / transit / out / delayed / delivered / unknown
+    "status": "",
+    "detail": "",
+    "where": "",
+    "eta": None,
+    "delivered_at": None,
+    "events": (),
+    "checked": None,          # when the status was last read
+    "error": None,            # why the last check failed
+    "received": False,        # ticked off by hand (for carriers whose status Ideas can't read)
 }
 
 # Left over from the Teams reader, which was removed: dropped when the data is loaded.
@@ -78,6 +105,27 @@ def parse_quick(text, list_names=()):
     title = re.sub(r"\s+", " ", s).strip()
     r["title"] = title or text.strip()
     return r
+
+
+# ---------------------------------------------------------------- expenses
+
+
+AMOUNT_RE = re.compile(r"(?<!\S)[$€£₹]?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?!\S)")
+
+
+def parse_expense(text):
+    """"Lunch 12.50" / "$12 lunch" -> ("Lunch", 12.5).  The last number is the amount; None if there's none."""
+    matches = list(AMOUNT_RE.finditer(text))
+    if not matches:
+        return text.strip(), None
+    m = matches[-1]
+    amount = float(m.group(1).replace(",", "") + "." + (m.group(2) or "0"))
+    title = re.sub(r"\s+", " ", text[:m.start()] + " " + text[m.end():]).strip()
+    return title or "Expense", amount
+
+
+def expense_day(item):
+    return item.get("spent_on") or (item.get("created") or now_str())[:10]
 
 
 # ---------------------------------------------------------------- Claude Code
@@ -127,6 +175,7 @@ class Store:
         self.path = path
         self.lists = []
         self.items = []
+        self.packages = []
         self.settings = dict(DEFAULT_SETTINGS)
         self._listeners = []
         self.load()
@@ -149,7 +198,8 @@ class Store:
                 pass
         fresh = data is None
         data = data or {}
-        self.lists = [dict({"color": "blue", "folder": None}, **lst) for lst in data.get("lists", []) if lst.get("id")]
+        self.lists = [dict({"color": "blue", "folder": None, "kind": None}, **lst)
+                      for lst in data.get("lists", []) if lst.get("id")]
         self.items = [dict(ITEM_DEFAULTS, **it) for it in data.get("items", []) if it.get("id")]
         for it in self.items:
             it["images"] = list(it["images"] or ())
@@ -158,13 +208,15 @@ class Store:
         self.settings = dict(DEFAULT_SETTINGS, **data.get("settings", {}))
         for key in OLD_SETTINGS:
             self.settings.pop(key, None)
+        self.packages = [dict(PACKAGE_DEFAULTS, **p) for p in data.get("packages", []) if p.get("id")]
         if not self.lists:
-            self.lists = [{"id": new_id(), "name": "Ideas", "color": "blue", "folder": None}]
+            self.lists = [{"id": new_id(), "name": "Ideas", "color": "blue", "folder": None, "kind": None}]
+        added = self._ensure_builtin_lists()
         ids = {lst["id"] for lst in self.lists}
         for it in self.items:
             if it["list_id"] not in ids:
                 it["list_id"] = self.lists[0]["id"]
-        if fresh:
+        if fresh or added:
             try:
                 self.save()
             except OSError:
@@ -175,7 +227,7 @@ class Store:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"version": 2, "lists": self.lists, "items": self.items,
+            json.dump({"version": 2, "lists": self.lists, "items": self.items, "packages": self.packages,
                        "settings": self.settings}, f, ensure_ascii=False, indent=1)
             f.flush()
             os.fsync(f.fileno())
@@ -203,6 +255,30 @@ class Store:
 
     def list_by_name(self, name):
         return next((lst for lst in self.lists if lst["name"] == name), None)
+
+    def list_of_kind(self, kind):
+        return next((lst for lst in self.lists if lst.get("kind") == kind), None)
+
+    def list_kind(self, list_id):
+        lst = self.get_list(list_id)
+        return lst.get("kind") if lst else None
+
+    def _ensure_builtin_lists(self):
+        """Every built-in list exists (a list already called that becomes it).  True if one was added."""
+        added = False
+        for kind, spec in BUILTIN_LISTS.items():
+            if self.list_of_kind(kind):
+                continue
+            lst = next((x for x in self.lists if not x.get("kind")
+                        and x["name"].strip().lower() == spec["name"].lower()), None)
+            if lst:
+                lst["kind"] = kind
+                lst["name"] = spec["name"]
+            else:
+                self.lists.append({"id": new_id(), "name": spec["name"], "color": spec["color"], "folder": None,
+                                   "kind": kind})
+            added = True
+        return added
 
     # -- images
 
@@ -360,6 +436,9 @@ class Store:
 
     def update_list(self, list_id, **changes):
         lst = self.get_list(list_id)
+        if lst and lst.get("kind"):
+            changes.pop("name", None)           # built-in lists keep their name
+            changes.pop("kind", None)
         if lst:
             lst.update(changes)
             self.changed()
@@ -367,7 +446,7 @@ class Store:
     def delete_list(self, list_id):
         """Returns (index, list, removed_items) for restore_list()."""
         lst = self.get_list(list_id)
-        if not lst or len(self.lists) <= 1:
+        if not lst or lst.get("kind") or len(self.lists) <= 1:
             return None
         index = self.lists.index(lst)
         removed = [(i, it) for i, it in enumerate(self.items) if it["list_id"] == list_id]
@@ -404,8 +483,9 @@ class Store:
 
     def open_counts(self):
         per_list = {lst["id"]: 0 for lst in self.lists}
+        expenses = {lst["id"] for lst in self.lists if lst.get("kind") == "expenses"}
         for it in self.items:
-            if not it["done"]:
+            if not it["done"] and it["list_id"] not in expenses:
                 per_list[it["list_id"]] = per_list.get(it["list_id"], 0) + 1
         return per_list
 
@@ -422,8 +502,106 @@ class Store:
             return [(None, open_ + closed)] if hits else []
 
         mine = [it for it in self.items if it["list_id"] == list_id]
+        if self.list_kind(list_id) == "expenses":
+            return [(month, its) for month, _total, its in self.expense_months(list_id)]
         secs = [(None, [it for it in mine if not it["done"]])]
         done = [it for it in mine if it["done"]]
         if show_completed and done:
             secs.append(("Completed", sorted(done, key=done_key, reverse=True)))
         return [(h, its) for h, its in secs if its]
+
+    # -- expenses
+
+    def expense_months(self, list_id):
+        """[("2026-11", total, [items newest first])] for an Expenses list, newest month first."""
+        months = {}
+        for it in self.items:
+            if it["list_id"] == list_id:
+                months.setdefault(expense_day(it)[:7], []).append(it)
+        out = []
+        for month in sorted(months, reverse=True):
+            its = sorted(months[month], key=lambda it: (expense_day(it), it.get("created") or ""), reverse=True)
+            out.append((month, sum(it.get("amount") or 0 for it in its), its))
+        return out
+
+    def month_total(self, list_id, month=None):
+        month = month or dt.date.today().isoformat()[:7]
+        return sum(it.get("amount") or 0 for it in self.items
+                   if it["list_id"] == list_id and expense_day(it)[:7] == month)
+
+    # -- packages
+
+    def get_package(self, pid):
+        return next((p for p in self.packages if p["id"] == pid), None)
+
+    def find_package(self, number):
+        n = track.normalize(number)
+        return next((p for p in self.packages if p["number"] == n), None)
+
+    def add_package(self, number, name="", carrier=None):
+        """Track a package.  Returns (package, is_new); a number already tracked isn't added twice."""
+        n = track.normalize(number)
+        have = self.find_package(n)
+        if have:
+            return have, False
+        p = dict(PACKAGE_DEFAULTS, id=new_id(), number=n, name=name.strip(), created=now_str(),
+                 carrier=carrier or track.detect_carrier(n) or "other", events=[])
+        self.packages.insert(0, p)
+        self.changed()
+        return p, True
+
+    def update_package(self, pid, **changes):
+        p = self.get_package(pid)
+        if p:
+            if "number" in changes:
+                changes["number"] = track.normalize(changes["number"])
+            if changes.get("carrier") and changes["carrier"] != p["carrier"] or changes.get("number", p["number"]) != p["number"]:
+                changes.update(state=None, status="", detail="", where="", eta=None, delivered_at=None,
+                               events=[], checked=None, error=None)
+            p.update(changes)
+            self.changed()
+
+    def set_tracking(self, pid, result=None, error=None):
+        """Record what a status check found (ideas_track.fetch) or why it failed."""
+        p = self.get_package(pid)
+        if not p:
+            return
+        if result:
+            p.update({k: result.get(k, PACKAGE_DEFAULTS[k]) for k in
+                      ("state", "status", "detail", "where", "eta", "delivered_at")})
+            p["events"] = list(result.get("events") or [])
+        p["error"] = error
+        p["checked"] = now_str()
+        self.changed()
+
+    def package_done(self, p):
+        return p.get("state") == "delivered" or bool(p.get("received"))
+
+    def delete_package(self, pid):
+        p = self.get_package(pid)
+        if not p:
+            return None
+        i = self.packages.index(p)
+        self.packages.remove(p)
+        self.changed()
+        return i, p
+
+    def restore_package(self, saved):
+        i, p = saved
+        if not self.get_package(p["id"]):
+            self.packages.insert(min(i, len(self.packages)), p)
+            self.changed()
+
+    def clear_done_packages(self):
+        removed = [(i, p) for i, p in enumerate(self.packages) if self.package_done(p)]
+        if removed:
+            self.packages = [p for p in self.packages if not self.package_done(p)]
+            self.changed()
+        return removed
+
+    def restore_packages(self, removed):
+        for saved in removed:
+            i, p = saved
+            if not self.get_package(p["id"]):
+                self.packages.insert(min(i, len(self.packages)), p)
+        self.changed()

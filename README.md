@@ -66,8 +66,10 @@ cd ideas && ./install.sh
 - **Notes and images.** Paste screenshots with <kbd>Ctrl</kbd>+<kbd>V</kbd>, drag and drop images, or add them from a folder.
 - **Send to Claude Code, Codex or OpenRouter.** Link a list to a project folder, pick an agent in the header, and every to-do gets a button that sends it there. [More below](#send-to-claude-code).
 - **Commit and push.** A list whose folder holds a git repository (the folder itself or any subfolder) shows a push button, highlighted when there is work to push. It commits with a generated message and pushes, even across several repositories in one folder.
+- **Shopping, with package tracking.** A built-in Shopping list holds what to buy and the packages on their way. Paste a tracking number and it's recognised (OnTrac, UPS, USPS, FedEx, DHL, Amazon). [More below](#shopping-and-packages).
+- **Expenses.** A built-in Expenses list: type “Lunch 12.50” and it's added with today's date, grouped by month with totals.
 - **Undo** for deletes and completions, and a full set of keyboard shortcuts.
-- **Private.** Everything is kept in one JSON file on your computer. No account, no cloud, no tracking.
+- **Private.** Everything is kept in one JSON file on your computer. No account, no cloud. The only thing sent anywhere is an OnTrac tracking number, to OnTrac, to read its status.
 
 ## Send to Claude Code
 
@@ -116,6 +118,25 @@ commit is kept and the button pushes it next time.
 
 `smart-commit` works on its own from a terminal too: `./smart-commit --help`.
 
+## Shopping and packages
+
+Shopping and Expenses are always there; they can't be deleted or renamed (an existing list called
+Shopping or Expenses becomes the built-in one).
+
+In **Shopping**, paste a tracking number into the add box, or press **+** next to **Packages**. The
+carrier is worked out from the number, and you can change it.
+
+- **OnTrac** (including LaserShip numbers): Ideas reads the status from OnTrac itself, shortly after the app opens and then every half hour. It shows where the package is and when it's due, and says when it's out for delivery, delayed or delivered.
+- **UPS, USPS, FedEx, DHL and Amazon** don't publish tracking without an account, so their packages open on the carrier's website. Tick them off as **Received** when they arrive.
+
+**Clear Delivered Packages** in the list menu removes the ones that have arrived.
+
+## Expenses
+
+Type what it was and how much: `Lunch 12.50`, `$45 groceries`, `Rent 1,200`. The last number is the
+amount. Expenses are grouped by month with a total, and the sidebar shows what you've spent this
+month. Open one to change its amount or date, or to attach a photo of the receipt.
+
 ## Keyboard and command line
 
 Press <kbd>Ctrl</kbd>+<kbd>?</kbd> in the app for every shortcut.
@@ -151,8 +172,9 @@ Your lists are kept in `~/.local/share/ideas` unless you delete that folder.
 ## Contributing
 
 Bug reports and pull requests are welcome. Ideas is plain Python with no build step:
-`ideas_core.py` holds the data model (no GTK), `ideas.py` the interface and `ideas_git.py` the
-commit-and-push feature. Run `./ideas` from a clone to try your changes.
+`ideas_core.py` holds the data model (no GTK), `ideas.py` the interface, `ideas_git.py` the
+commit-and-push feature and `ideas_track.py` carrier detection and package tracking
+(`python3 ideas_track.py <number>` shows what Ideas sees for a package). Run `./ideas` from a clone to try your changes.
 
 If Ideas is useful to you, please ⭐ **star the repo**. It helps other people find it.
 

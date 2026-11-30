@@ -5,8 +5,11 @@ to-dos (with their images) can then be sent to Claude Code in that folder.
 Everything lives in one JSON file (~/.local/share/ideas/data.json).
 """
 
+import datetime as dt
 import glob
 import json
+import locale
+import re
 import os
 import shlex
 import shutil
@@ -23,6 +26,7 @@ from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gtk
 
 import ideas_core as core  # noqa: E402
 import ideas_git as gitx  # noqa: E402
+import ideas_track as track  # noqa: E402
 
 APP_ID = "io.github.voidrlm.Ideas"
 APP_NAME = "Ideas"
@@ -71,7 +75,20 @@ def build_css():
     .git-btn:hover { opacity: 1; }
     .git-btn.dirty { color: var(--accent-color); opacity: 1; }
     .git-files { font-family: monospace; font-size: 0.9em; }
+    .carrier { font-size: 0.78em; font-weight: 700; padding: 1px 7px; border-radius: 99px; }
+    .pkg-status { font-size: 0.88em; }
+    .pkg-delivered { color: var(--success-color); }
+    .pkg-delayed { color: var(--warning-color); }
+    .pkg-out { color: var(--accent-color); }
+    .pkg-error { color: var(--error-color); }
+    .pkg-done { opacity: 0.55; }
+    .pkg-hint { margin: 2px 6px 4px 6px; }
+    .expense-amount { font-feature-settings: "tnum"; font-weight: 700; }
+    .month-total { font-feature-settings: "tnum"; }
     """
+    for key, info in track.CARRIERS.items():
+        c = info["color"]
+        css += f".carrier-{key} {{ color: {c}; background-color: alpha({c}, 0.16); }}\n"
     for key, agent in AGENTS.items():
         c = agent["color"]
         css += f"""
@@ -420,6 +437,78 @@ def color_picker(current, on_pick):
     return box
 
 
+def money(amount):
+    """12.5 -> "$12.50" in the desktop's currency."""
+    if amount is None:
+        return "—"
+    try:
+        locale.setlocale(locale.LC_MONETARY, "")
+        return locale.currency(amount, grouping=True)
+    except (locale.Error, ValueError):
+        return f"${amount:,.2f}"
+
+
+def month_label(month):
+    """"2026-11" -> "This Month" / "November" / "November 2025"."""
+    today = dt.date.today()
+    try:
+        d = dt.date.fromisoformat(month + "-01")
+    except ValueError:
+        return month
+    if (d.year, d.month) == (today.year, today.month):
+        return "This Month"
+    return f"{d:%B}" if d.year == today.year else f"{d:%B %Y}"
+
+
+def day_label(iso):
+    try:
+        d = dt.date.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return ""
+    today = dt.date.today()
+    if d == today:
+        return "Today"
+    if d == today - dt.timedelta(days=1):
+        return "Yesterday"
+    return f"{d:%a}, {d:%b} {d.day}" + (f" {d.year}" if d.year != today.year else "")
+
+
+def ago(iso):
+    try:
+        secs = (dt.datetime.now() - dt.datetime.fromisoformat(iso)).total_seconds()
+    except (TypeError, ValueError):
+        return ""
+    if secs < 90:
+        return "just now"
+    if secs < 3600:
+        return f"{int(secs // 60)} min ago"
+    if secs < 86400:
+        return plural(int(secs // 3600), "hour") + " ago"
+    return plural(int(secs // 86400), "day") + " ago"
+
+
+def package_summary(p):
+    """(status line, css class) for a package row."""
+    if p.get("received") and p.get("state") != "delivered":
+        return "Received", "pkg-delivered"
+    if p["carrier"] not in track.LIVE:
+        return f"Open on {track.carrier_name(p['carrier'])} to see where it is", "dim-label"
+    if p.get("error") and not p.get("state"):
+        return p["error"], "pkg-error"
+    state = p.get("state")
+    if not state:
+        return "Not checked yet", "dim-label"
+    parts = [p.get("status") or ""]
+    if state == "delivered" and p.get("delivered_at"):
+        parts = [f"Delivered {track.friendly_date(p['delivered_at'])}"]
+    elif p.get("eta"):
+        parts.append(f"arriving {track.friendly_date(p['eta'])}")
+    if p.get("where") and state != "delivered":
+        parts.append(p["where"])
+    cls = {"delivered": "pkg-delivered", "delayed": "pkg-delayed", "out": "pkg-out"}.get(state, "dim-label")
+    return " · ".join(x for x in parts if x), cls
+
+
 def plural(n, word):
     return f"{n} {word}{'' if n == 1 else 's'}"
 
@@ -559,6 +648,12 @@ class IdeasApp(Adw.Application):
             title = "Image" if len(images) == 1 else "Images"
         if p["list_name"]:
             list_id = s.list_by_name(p["list_name"])["id"]
+        if s.list_kind(list_id) == "expenses":
+            title, amount = core.parse_expense(title)
+            if amount is None:
+                return None
+            return s.add_item(title[:1].upper() + title[1:], list_id, amount=amount, images=list(images),
+                              spent_on=dt.date.today().isoformat())
         return s.add_item(title, list_id, priority=p["priority"], images=list(images))
 
     def _show_shortcuts(self):
@@ -580,7 +675,8 @@ class IdeasApp(Adw.Application):
         Adw.AboutDialog(
             application_name=APP_NAME, application_icon=APP_ID, version=VERSION, developer_name="Arjun",
             comments="Lists of ideas and to-dos with notes and images. Send a to-do to Claude Code, "
-                     "Codex or OpenRouter, and commit and push a list's project folder.",
+                     "Codex or OpenRouter, commit and push a list's project folder, track packages and "
+                     "keep a list of expenses.",
             website="https://github.com/voidrlm/ideas",
         ).present(self.window)
 
@@ -603,6 +699,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.pending_images = []
         self.git_state = {}             # list id -> every repository under its folder (with what is uncommitted or unpushed)
         self.git_busy = set()           # list ids being committed and pushed right now
+        self.pkg_busy = set()           # package ids whose status is being read right now
         self._git_checking = self._git_again = self._closed = False
 
         self.toasts = Adw.ToastOverlay()
@@ -628,6 +725,9 @@ class MainWindow(Adw.ApplicationWindow):
         # Uncommitted work shows up when you come back to the window, and every half minute.
         self.connect("notify::is-active", lambda *_: self.is_active() and self.refresh_git())
         self._git_timer = GLib.timeout_add_seconds(30, lambda: (self.is_active() and self.refresh_git(), True)[1])
+        # Package status: shortly after opening, then every half hour.
+        self._pkg_timers = [GLib.timeout_add_seconds(3, lambda: self.refresh_packages(stale_minutes=15) and False),
+                            GLib.timeout_add_seconds(1800, lambda: (self.refresh_packages(), True)[1])]
         self.refresh()
         self.refresh_git()
         self.split.set_show_content(True)
@@ -635,6 +735,9 @@ class MainWindow(Adw.ApplicationWindow):
     def _on_close_request(self, _win):
         self._closed = True
         GLib.source_remove(self._git_timer)
+        for t in self._pkg_timers:
+            GLib.source_remove(t)
+        self._pkg_timers = []
         self._clear_pending()
         st = self.store.settings
         st["window_maximized"] = self.is_maximized()
@@ -671,6 +774,12 @@ class MainWindow(Adw.ApplicationWindow):
         add("list-agent", lambda a, v: self._send_target(v.get_string(), whole_list=True), "s")
         add("open-agent", lambda a, v: self.open_agent(v.get_string()), "s")
         add("list-push", lambda a, v: self.push_list(v.get_string()), "s")
+        add("package-add", lambda *a: self.add_package_dialog())
+        add("packages-refresh", lambda *a: self.refresh_packages(manual=True))
+        add("packages-clear", lambda *a: self.clear_done_packages())
+        add("package-open", lambda a, v: self.open_package(v.get_string()), "s")
+        add("package-web", lambda a, v: self.open_package_site(v.get_string()), "s")
+        add("package-delete", lambda a, v: self.delete_package(v.get_string()), "s")
         show = Gio.SimpleAction.new_stateful("show-completed", None,
                                              GLib.Variant("b", self.store.settings["show_completed"]))
         show.connect("change-state", self._on_show_completed)
@@ -763,6 +872,9 @@ class MainWindow(Adw.ApplicationWindow):
             box = Gtk.Box(spacing=12, margin_top=4, margin_bottom=4)
             box.append(color_dot(lst["color"], 14))
             box.append(Gtk.Label(label=lst["name"], xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END))
+            kind_icon = {"shopping": "ideas-cart-symbolic", "expenses": "ideas-expense-symbolic"}.get(lst.get("kind"))
+            if kind_icon:
+                box.append(Gtk.Image(icon_name=kind_icon, pixel_size=12, css_classes=["dim-label"]))
             if lst.get("folder"):
                 box.append(Gtk.Image(icon_name="folder-symbolic", pixel_size=12, css_classes=["dim-label"],
                                      tooltip_text=core.short_path(lst["folder"])))
@@ -777,8 +889,13 @@ class MainWindow(Adw.ApplicationWindow):
                                   tooltip_text=self._git_summary(repos))
                 push.connect("clicked", lambda _b, lid=lst["id"]: self.push_list(lid))
                 box.append(push)
-            n = counts.get(lst["id"], 0)
-            box.append(Gtk.Label(label=str(n) if n else "", css_classes=["sidebar-count"]))
+            if lst.get("kind") == "expenses":
+                total = self.store.month_total(lst["id"])
+                box.append(Gtk.Label(label=money(total) if total else "", css_classes=["sidebar-count"],
+                                     tooltip_text="Spent this month"))
+            else:
+                n = counts.get(lst["id"], 0)
+                box.append(Gtk.Label(label=str(n) if n else "", css_classes=["sidebar-count"]))
             row.set_child(box)
             self.sidebar_list.append(row)
             if lst["id"] == self.list_id:
@@ -825,9 +942,10 @@ class MainWindow(Adw.ApplicationWindow):
         order.append("Move Up", f"win.move-list-up::{list_id}")
         order.append("Move Down", f"win.move-list-down::{list_id}")
         menu.append_section(None, order)
-        danger = Gio.Menu()
-        danger.append("Delete List…", f"win.delete-list::{list_id}")
-        menu.append_section(None, danger)
+        if lst and not lst.get("kind"):         # Shopping and Expenses are always there
+            danger = Gio.Menu()
+            danger.append("Delete List…", f"win.delete-list::{list_id}")
+            menu.append_section(None, danger)
         return menu
 
     # -- content
@@ -897,7 +1015,15 @@ class MainWindow(Adw.ApplicationWindow):
         text = entry.get_text().strip()
         if not text and not self.pending_images:
             return
+        kind = self.store.list_kind(self.list_id)
+        if kind == "shopping" and not self.pending_images and self._looks_like_tracking(text):
+            entry.set_text("")
+            self.track_package(text)
+            return
         item = self.app.quick_add(text, self.list_id, self.pending_images)
+        if item is None:
+            self.toast("Add the amount too, like “Lunch 12.50”")
+            return
         self._clear_pending(discard=False)
         entry.set_text("")
         if item["list_id"] != self.list_id:     # "#OtherList" sent it elsewhere
@@ -1009,10 +1135,22 @@ class MainWindow(Adw.ApplicationWindow):
         self.window_title.set_subtitle(core.short_path(lst["folder"]) if lst.get("folder") and not search else "")
         self.quick_box.set_visible(not search)
         self._render_launchers(None if search else lst.get("folder"))
+        kind = None if search else lst.get("kind")
+        self.quick_entry.set_placeholder_text({
+            "shopping": "Add something to buy, or paste a tracking number…",
+            "expenses": "Add an expense, like “Lunch 12.50”…",
+        }.get(lst.get("kind"), "Add an idea or to-do…  (paste an image with Ctrl+V)"))
 
         menu = Gio.Menu()
-        menu.append("Show Completed", "win.show-completed")
-        menu.append("Clear Completed…", "win.clear-completed")
+        if lst.get("kind") != "expenses":
+            menu.append("Show Completed", "win.show-completed")
+            menu.append("Clear Completed…", "win.clear-completed")
+        if lst.get("kind") == "shopping":
+            pk = Gio.Menu()
+            pk.append("Track a Package…", "win.package-add")
+            pk.append("Check Packages Now", "win.packages-refresh")
+            pk.append("Clear Delivered Packages", "win.packages-clear")
+            menu.append_section(None, pk)
         menu.append_section(None, self._list_menu(self.list_id))
         self.view_menu_btn.set_menu_model(menu)
 
@@ -1024,12 +1162,23 @@ class MainWindow(Adw.ApplicationWindow):
             child = nxt
 
         sections = self.store.sections(self.list_id, self.store.settings["show_completed"], search)
-        if not sections:
+        if kind == "shopping":
+            self.content_stack.set_visible_child_name("items")
+            self._render_packages()
+            self.items_box.append(Gtk.Label(label="To Buy", xalign=0, css_classes=["heading", "section-heading"]))
+            if not sections:
+                self.items_box.append(Gtk.Label(label="Nothing to buy. Add something above.", xalign=0,
+                                                css_classes=["dim-label", "pkg-hint"]))
+        if not sections and kind != "shopping":
             self.content_stack.set_visible_child_name("empty")
             if search:
                 self.empty.set_icon_name("system-search-symbolic")
                 self.empty.set_title("No Results")
                 self.empty.set_description("No to-dos match your search.")
+            elif kind == "expenses":
+                self.empty.set_icon_name("ideas-expense-symbolic")
+                self.empty.set_title("No Expenses Yet")
+                self.empty.set_description("Type what it was and how much, like “Lunch 12.50”, and press Enter.")
             else:
                 done = sum(1 for it in self.store.items if it["list_id"] == self.list_id and it["done"])
                 self.empty.set_icon_name("checkbox-checked-symbolic")
@@ -1038,7 +1187,13 @@ class MainWindow(Adw.ApplicationWindow):
             return
         self.content_stack.set_visible_child_name("items")
         for heading, items in sections:
-            if heading:
+            if heading and kind == "expenses":
+                hb = Gtk.Box(spacing=8, css_classes=["section-heading"])
+                hb.append(Gtk.Label(label=month_label(heading), xalign=0, hexpand=True, css_classes=["heading"]))
+                hb.append(Gtk.Label(label=money(sum(it.get("amount") or 0 for it in items)),
+                                    css_classes=["heading", "month-total"]))
+                self.items_box.append(hb)
+            elif heading:
                 self.items_box.append(Gtk.Label(label=heading, xalign=0, css_classes=["heading", "section-heading"]))
             lb = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
             lb.connect("row-activated", lambda _lb, row: self.open_item(row.item_id))
@@ -1048,6 +1203,8 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _item_row(self, it, show_list):
         lst = self.store.get_list(it["list_id"]) or {"name": "", "color": "blue"}
+        if lst.get("kind") == "expenses":
+            return self._expense_row(it, lst, show_list)
         row = Gtk.ListBoxRow(css_classes=["item-row"])
         row.item_id = it["id"]
         box = Gtk.Box(spacing=12, margin_top=10, margin_bottom=10, margin_start=12, margin_end=12)
@@ -1123,6 +1280,37 @@ class MainWindow(Adw.ApplicationWindow):
         lp = Gtk.GestureLongPress()
         lp.connect("pressed", lambda g, x, y, r=row: self._on_item_right_click(g, 1, x, y, r))
         row.add_controller(lp)
+        return row
+
+    def _expense_row(self, it, lst, show_list):
+        row = Gtk.ListBoxRow(css_classes=["item-row"])
+        row.item_id = it["id"]
+        box = Gtk.Box(spacing=12, margin_top=10, margin_bottom=10, margin_start=16, margin_end=16)
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, hexpand=True, valign=Gtk.Align.CENTER)
+        text.append(Gtk.Label(label=it["title"], xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                              css_classes=["item-title"]))
+        meta = Gtk.Box(spacing=8, css_classes=["item-meta"])
+        meta.append(Gtk.Label(label=day_label(core.expense_day(it)), css_classes=["dim-label"]))
+        if show_list:
+            lb = Gtk.Box(spacing=5)
+            lb.append(color_dot(lst["color"], 8))
+            lb.append(Gtk.Label(label=lst["name"], css_classes=["dim-label"]))
+            meta.append(lb)
+        notes = it["notes"].strip().splitlines()
+        if notes:
+            meta.append(Gtk.Label(label=notes[0], css_classes=["dim-label"], ellipsize=Pango.EllipsizeMode.END,
+                                  xalign=0, hexpand=True))
+        text.append(meta)
+        box.append(text)
+        if it["images"]:
+            tb = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER, tooltip_text=plural(len(it["images"]), "image"))
+            tb.append(thumb_picture(self.store.image_path(it["images"][0]), 40))
+            box.append(tb)
+        box.append(Gtk.Label(label=money(it.get("amount")), valign=Gtk.Align.CENTER, css_classes=["expense-amount"]))
+        row.set_child(box)
+        right = Gtk.GestureClick(button=3)
+        right.connect("pressed", self._on_item_right_click, row)
+        row.add_controller(right)
         return row
 
     def _on_item_right_click(self, gesture, _n, x, y, row):
@@ -1406,6 +1594,224 @@ class MainWindow(Adw.ApplicationWindow):
         d.connect("response", done)
         d.present(self)
 
+    # -- packages (the Shopping list)
+
+    @staticmethod
+    def _looks_like_tracking(text):
+        n = track.normalize(text)
+        return bool(re.fullmatch(r"[0-9A-Z]{8,34}", n)) and track.detect_carrier(n) is not None
+
+    def track_package(self, number, name="", carrier=None):
+        p, new = self.store.add_package(number, name, carrier)
+        if not new:
+            self.toast(f"Already tracking {p['name'] or p['number']}")
+            return p
+        self.toast(f"Tracking {track.carrier_name(p['carrier'])} package {p['number']}",
+                   lambda pid=p["id"]: self.store.delete_package(pid))
+        if p["carrier"] in track.LIVE:
+            self.refresh_packages(ids=[p["id"]])
+        return p
+
+    def _render_packages(self):
+        head = Gtk.Box(spacing=6, css_classes=["section-heading"])
+        head.append(Gtk.Label(label="Packages", xalign=0, hexpand=True, css_classes=["heading"]))
+        live = [p for p in self.store.packages if p["carrier"] in track.LIVE and not self.store.package_done(p)]
+        if live:
+            if self.pkg_busy:
+                head.append(Gtk.Button(child=Adw.Spinner(), css_classes=["flat", "circular"], sensitive=False,
+                                       valign=Gtk.Align.CENTER, tooltip_text="Checking…"))
+            else:
+                head.append(Gtk.Button(icon_name="view-refresh-symbolic", css_classes=["flat", "circular"],
+                                       valign=Gtk.Align.CENTER, action_name="win.packages-refresh",
+                                       tooltip_text="Check Packages Now"))
+        head.append(Gtk.Button(icon_name="list-add-symbolic", css_classes=["flat", "circular"],
+                               valign=Gtk.Align.CENTER, action_name="win.package-add",
+                               tooltip_text="Track a Package…"))
+        self.items_box.append(head)
+        if not self.store.packages:
+            self.items_box.append(Gtk.Label(
+                label="Paste a tracking number above, or press +. OnTrac, UPS, USPS, FedEx, DHL and Amazon "
+                      "are recognised.", xalign=0, wrap=True, css_classes=["dim-label", "pkg-hint"]))
+            return
+        lb = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        lb.connect("row-activated", lambda _lb, row: self.open_package(row.package_id))
+        packages = sorted(self.store.packages, key=lambda p: self.store.package_done(p))   # stable: newest first
+        for p in packages:
+            lb.append(self._package_row(p))
+        self.items_box.append(lb)
+
+    def _package_row(self, p):
+        done = self.store.package_done(p)
+        row = Gtk.ListBoxRow(css_classes=["item-row"] + (["pkg-done"] if done else []))
+        row.package_id = p["id"]
+        box = Gtk.Box(spacing=12, margin_top=10, margin_bottom=10, margin_start=12, margin_end=12)
+        icon = "object-select-symbolic" if done else "package-x-generic-symbolic"
+        box.append(Gtk.Image(icon_name=icon, pixel_size=20, valign=Gtk.Align.CENTER,
+                             css_classes=["pkg-delivered"] if done else ["dim-label"]))
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, hexpand=True, valign=Gtk.Align.CENTER)
+        title = Gtk.Box(spacing=8)
+        title.append(Gtk.Label(label=p["name"] or p["number"], xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE,
+                               css_classes=["item-title"]))
+        title.append(Gtk.Label(label=track.carrier_name(p["carrier"]), valign=Gtk.Align.CENTER,
+                               css_classes=["carrier", f"carrier-{p['carrier']}"]))
+        text.append(title)
+        status, cls = package_summary(p)
+        if p["id"] in self.pkg_busy:
+            status, cls = "Checking…", "dim-label"
+        text.append(Gtk.Label(label=status, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                              css_classes=["pkg-status", cls]))
+        box.append(text)
+        web = Gtk.Button(icon_name="adw-external-link-symbolic", css_classes=["flat", "circular"], valign=Gtk.Align.CENTER,
+                         tooltip_text=f"Open on {track.carrier_name(p['carrier'])}'s Website")
+        web.set_action_name("win.package-web")
+        web.set_action_target_value(GLib.Variant("s", p["id"]))
+        box.append(web)
+        row.set_child(box)
+        right = Gtk.GestureClick(button=3)
+        right.connect("pressed", self._on_package_right_click, row)
+        row.add_controller(right)
+        return row
+
+    def _on_package_right_click(self, gesture, _n, x, y, row):
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        pid = row.package_id
+        menu = Gio.Menu()
+        menu.append("Details…", f"win.package-open::{pid}")
+        menu.append("Open Carrier Website", f"win.package-web::{pid}")
+        d = Gio.Menu()
+        d.append("Stop Tracking", f"win.package-delete::{pid}")
+        menu.append_section(None, d)
+        self.item_popover.set_menu_model(menu)
+        ok, pt = row.compute_point(self.items_box, Graphene.Point().init(x, y))
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(pt.x), int(pt.y), 1, 1
+        self.item_popover.set_pointing_to(rect)
+        self.item_popover.popup()
+
+    def refresh_packages(self, ids=None, manual=False, stale_minutes=0):
+        """Read the status of packages whose carrier publishes it (all not yet delivered, or just ids)."""
+        now = dt.datetime.now()
+
+        def due(p):
+            if p["carrier"] not in track.LIVE or p["id"] in self.pkg_busy:
+                return False
+            if ids is not None:
+                return p["id"] in ids
+            if self.store.package_done(p):
+                return False
+            if stale_minutes and p.get("checked"):
+                try:
+                    return (now - dt.datetime.fromisoformat(p["checked"])).total_seconds() > stale_minutes * 60
+                except ValueError:
+                    return True
+            return True
+        todo = [p for p in self.store.packages if due(p)]
+        if not todo:
+            if manual:
+                self.toast("No packages to check. Only OnTrac packages can be checked from here; "
+                           "the others open on their carrier's website.")
+            return False
+        for p in todo:
+            self.pkg_busy.add(p["id"])
+            in_background(lambda c=p["carrier"], n=p["number"]: track.fetch(c, n),
+                          lambda res, pid=p["id"]: self._package_checked(pid, res, manual))
+        self._refresh_if_shopping()
+        return False
+
+    def _package_checked(self, pid, res, manual):
+        self.pkg_busy.discard(pid)
+        before = self.store.get_package(pid)
+        if not before:
+            return
+        was = before.get("state")
+        if isinstance(res, Exception):
+            self.store.set_tracking(pid, error=str(res) or "Couldn't check this package")
+            if manual:
+                self.toast(str(res))
+        else:
+            self.store.set_tracking(pid, result=res)
+            p = self.store.get_package(pid)
+            if p and p["state"] != was and p["state"] in ("delivered", "out", "delayed"):
+                what = p["name"] or f"{track.carrier_name(p['carrier'])} package"
+                self.toast({"delivered": f"{what} was delivered", "out": f"{what} is out for delivery",
+                            "delayed": f"{what} is delayed"}[p["state"]])
+        self._refresh_if_shopping()
+
+    def _refresh_if_shopping(self):
+        if self.store.list_kind(self.list_id) == "shopping" and not self.search_entry.get_text().strip():
+            self.refresh(sidebar=False)
+
+    def open_package(self, pid):
+        p = self.store.get_package(pid)
+        if p:
+            PackageDialog(self, p).present(self)
+
+    def open_package_site(self, pid):
+        p = self.store.get_package(pid)
+        if p:
+            Gtk.UriLauncher.new(track.tracking_url(p["carrier"], p["number"])).launch(self, None, None)
+
+    def delete_package(self, pid):
+        p = self.store.get_package(pid)
+        saved = self.store.delete_package(pid)
+        if saved:
+            self.toast(f"Stopped tracking {p['name'] or p['number']}", lambda: self.store.restore_package(saved))
+
+    def clear_done_packages(self):
+        removed = self.store.clear_done_packages()
+        if not removed:
+            self.toast("No delivered packages to clear")
+            return
+        self.toast(f"Cleared {plural(len(removed), 'delivered package')}", lambda: self.store.restore_packages(removed))
+
+    def add_package_dialog(self):
+        d = Adw.AlertDialog(heading="Track a Package")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        number = Gtk.Entry(placeholder_text="Tracking number", activates_default=True)
+        name = Gtk.Entry(placeholder_text="What's in it (optional)", activates_default=True)
+        keys = list(track.CARRIERS)
+        carrier = Gtk.DropDown.new_from_strings([track.CARRIERS[k]["name"] for k in keys])
+        carrier.set_selected(keys.index("other"))
+        state = {"picked": False, "auto": False}
+        hint = Gtk.Label(css_classes=["dim-label", "caption"], wrap=True)
+
+        def sync_hint():
+            k = keys[carrier.get_selected()]
+            hint.set_label("Ideas checks its status every half hour." if k in track.LIVE else
+                           f"{track.carrier_name(k)} status opens on its website.")
+
+        def on_number(e):
+            found = track.detect_carrier(e.get_text())
+            d.set_response_enabled("ok", bool(track.normalize(e.get_text())))
+            if found and not state["picked"]:
+                state["auto"] = True
+                carrier.set_selected(keys.index(found))
+                state["auto"] = False
+
+        def on_carrier(*_):
+            if not state["auto"]:
+                state["picked"] = True
+            sync_hint()
+        number.connect("changed", on_number)
+        carrier.connect("notify::selected", on_carrier)
+        sync_hint()
+        for w in (number, name, carrier, hint):
+            box.append(w)
+        d.set_extra_child(box)
+        d.add_response("cancel", "Cancel")
+        d.add_response("ok", "Track")
+        d.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        d.set_default_response("ok")
+        d.set_close_response("cancel")
+        d.set_response_enabled("ok", False)
+
+        def done(_d, resp):
+            if resp == "ok" and track.normalize(number.get_text()):
+                self.track_package(number.get_text(), name.get_text(), keys[carrier.get_selected()])
+        d.connect("response", done)
+        d.present(self)
+        number.grab_focus()
+
     # -- list operations
 
     def edit_list_dialog(self, list_id):
@@ -1413,6 +1819,9 @@ class MainWindow(Adw.ApplicationWindow):
         d = Adw.AlertDialog(heading="Edit List" if lst else "New List")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
         entry = Gtk.Entry(text=lst["name"] if lst else "", placeholder_text="List name", activates_default=True)
+        if lst and lst.get("kind"):
+            entry.set_sensitive(False)
+            entry.set_tooltip_text("This list is built in, so it keeps its name")
         box.append(entry)
         chosen = {"color": lst["color"] if lst else core.COLOR_NAMES[len(self.store.lists) % len(core.COLOR_NAMES)],
                   "folder": lst.get("folder") if lst else None}
@@ -1481,6 +1890,9 @@ class MainWindow(Adw.ApplicationWindow):
         lst = self.store.get_list(list_id)
         if not lst:
             return
+        if lst.get("kind"):
+            self.toast(f"{lst['name']} is built in and can't be deleted")
+            return
         if len(self.store.lists) <= 1:
             self.toast("You need at least one list")
             return
@@ -1499,6 +1911,102 @@ class MainWindow(Adw.ApplicationWindow):
                 self.toast(f"Deleted “{lst['name']}”", lambda: self.store.restore_list(saved))
         d.connect("response", done)
         d.present(self)
+
+
+# ===================================================================== package details
+
+
+class PackageDialog(Adw.Dialog):
+    def __init__(self, win, p):
+        super().__init__(title="Package", content_width=480, content_height=600)
+        self.win = win
+        self.store = win.store
+        self.pid = p["id"]
+        self._deleted = False
+        tv = Adw.ToolbarView()
+        hb = Adw.HeaderBar(show_end_title_buttons=False, show_start_title_buttons=False)
+        done_btn = Gtk.Button(label="Done", css_classes=["suggested-action"])
+        done_btn.connect("clicked", lambda *_: self.close())
+        hb.pack_end(done_btn)
+        tv.add_top_bar(hb)
+        page = Adw.PreferencesPage()
+        tv.set_content(page)
+        self.set_child(tv)
+        self.set_default_widget(done_btn)
+
+        g = Adw.PreferencesGroup()
+        self.name_row = Adw.EntryRow(title="What's in It", text=p["name"])
+        self.number_row = Adw.EntryRow(title="Tracking Number", text=p["number"])
+        self.keys = list(track.CARRIERS)
+        self.carrier_row = Adw.ComboRow(title="Carrier",
+                                        model=Gtk.StringList.new([track.CARRIERS[k]["name"] for k in self.keys]))
+        self.carrier_row.set_selected(self.keys.index(p["carrier"]) if p["carrier"] in self.keys else len(self.keys) - 1)
+        for r in (self.name_row, self.number_row, self.carrier_row):
+            g.add(r)
+        page.add(g)
+
+        gs = Adw.PreferencesGroup(title="Status")
+        status, _cls = package_summary(p)
+        srow = Adw.ActionRow(title=GLib.markup_escape_text(status),
+                             subtitle=GLib.markup_escape_text(p.get("detail") or ""), subtitle_lines=3)
+        if p["carrier"] in track.LIVE:
+            checked = f"Checked {ago(p['checked'])}" if p.get("checked") else "Not checked yet"
+            if p.get("error") and p.get("state"):
+                checked += f" · last check failed: {p['error']}"
+            gs.set_description(checked)
+            again = Gtk.Button(icon_name="view-refresh-symbolic", css_classes=["flat"], valign=Gtk.Align.CENTER,
+                               tooltip_text="Check Now")
+            again.connect("clicked", lambda *_: (self.close(), self.win.refresh_packages(ids=[self.pid], manual=True)))
+            srow.add_suffix(again)
+        else:
+            received = Adw.SwitchRow(title="Received", active=bool(p.get("received")),
+                                     subtitle="Ideas can't read this carrier's status, so tick it off yourself")
+            received.connect("notify::active", lambda r, _p: self.store.update_package(self.pid, received=r.get_active()))
+            gs.add(received)
+        gs.add(srow)
+        web = Adw.ButtonRow(title=f"Open on {track.carrier_name(p['carrier'])}'s Website",
+                            start_icon_name="adw-external-link-symbolic")
+        web.connect("activated", lambda *_: self.win.open_package_site(self.pid))
+        gs.add(web)
+        page.add(gs)
+
+        if p.get("events"):
+            ge = Adw.PreferencesGroup(title="History")
+            for ev in p["events"]:
+                sub = " · ".join(x for x in (ev.get("time"), ev.get("where")) if x)
+                ge.add(Adw.ActionRow(title=GLib.markup_escape_text(ev.get("text") or ev.get("detail") or "Update"),
+                                     subtitle=GLib.markup_escape_text(sub)))
+            page.add(ge)
+
+        gx = Adw.PreferencesGroup()
+        copy = Adw.ButtonRow(title="Copy Tracking Number", start_icon_name="edit-copy-symbolic")
+        copy.connect("activated", lambda *_: (self.win.get_clipboard().set(p["number"]),
+                                               self.win.toast("Copied the tracking number")))
+        gx.add(copy)
+        delete = Adw.ButtonRow(title="Stop Tracking", start_icon_name="user-trash-symbolic",
+                               css_classes=["destructive-action"])
+        delete.connect("activated", self._on_delete)
+        gx.add(delete)
+        page.add(gx)
+        self.connect("closed", self._apply)
+
+    def _on_delete(self, *_):
+        self._deleted = True
+        self.close()
+        self.win.delete_package(self.pid)
+
+    def _apply(self, *_):
+        p = self.store.get_package(self.pid)
+        if self._deleted or not p:
+            return
+        changes = {"name": self.name_row.get_text().strip(),
+                   "number": track.normalize(self.number_row.get_text()) or p["number"],
+                   "carrier": self.keys[self.carrier_row.get_selected()]}
+        changes = {k: v for k, v in changes.items() if p.get(k) != v}
+        if changes:
+            self.store.update_package(self.pid, **changes)
+            if ("number" in changes or "carrier" in changes) and changes.get("carrier", p["carrier"]) in track.LIVE:
+                self.win.refresh_packages(ids=[self.pid])
 
 
 # ===================================================================== to-do details
@@ -1527,6 +2035,14 @@ class ItemDialog(Adw.Dialog):
         self.title_row = Adw.EntryRow(title="Title", text=item["title"])
         self.title_row.connect("entry-activated", lambda *_: self.close())
         g.add(self.title_row)
+        self.is_expense = self.store.list_kind(item["list_id"]) == "expenses"
+        self.amount_row = Adw.EntryRow(title="Amount", input_purpose=Gtk.InputPurpose.NUMBER,
+                                       text=f"{item['amount']:.2f}" if item.get("amount") is not None else "")
+        self.day_row = Adw.EntryRow(title="Date (YYYY-MM-DD)", text=core.expense_day(item))
+        for r in (self.amount_row, self.day_row):
+            r.set_visible(self.is_expense)
+            r.connect("entry-activated", lambda *_: self.close())
+            g.add(r)
         page.add(g)
 
         gn = Adw.PreferencesGroup(title="Notes")
@@ -1555,6 +2071,7 @@ class ItemDialog(Adw.Dialog):
         go.add(self.list_row)
         self.priority_row = Adw.ComboRow(title="Priority", model=Gtk.StringList.new(core.PRIORITIES))
         self.priority_row.set_selected(item["priority"])
+        self.priority_row.set_visible(not self.is_expense)
         go.add(self.priority_row)
         page.add(go)
 
@@ -1567,7 +2084,8 @@ class ItemDialog(Adw.Dialog):
         self.list_row.connect("notify::selected", lambda *_: self._sync_claude())
 
         gx = Adw.PreferencesGroup()
-        delete = Adw.ButtonRow(title="Delete To-do", start_icon_name="user-trash-symbolic",
+        delete = Adw.ButtonRow(title="Delete Expense" if self.is_expense else "Delete To-do",
+                               start_icon_name="user-trash-symbolic",
                                css_classes=["destructive-action"])
         delete.connect("activated", self._on_delete)
         gx.add(delete)
@@ -1664,6 +2182,14 @@ class ItemDialog(Adw.Dialog):
             "list_id": self._selected_list()["id"],
             "priority": self.priority_row.get_selected(),
         }
+        if self.is_expense:
+            _t, amount = core.parse_expense(self.amount_row.get_text())
+            if amount is not None:
+                changes["amount"] = amount
+            try:
+                changes["spent_on"] = dt.date.fromisoformat(self.day_row.get_text().strip()).isoformat()
+            except ValueError:
+                pass
         changes = {k: v for k, v in changes.items() if item.get(k) != v}
         if changes:
             self.store.update_item(self.item_id, **changes)
