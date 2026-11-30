@@ -138,8 +138,8 @@ Pick **Spent** or **Income** next to the add box, then type what it was and how 
 (`Refund +30`) picks income or spending whatever the switch says.
 
 The top of the Wallet shows this month's income, spending and balance; entries are grouped by month
-with each month's balance, and the sidebar shows this month's. Open an entry to change its type,
-amount or date, or to attach a photo of the receipt.
+with each month's balance, and the sidebar shows this month's. Open an entry to change its title,
+type or amount.
 
 ## Keyboard and command line
 

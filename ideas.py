@@ -1332,7 +1332,7 @@ class MainWindow(Adw.ApplicationWindow):
                                   ("Balance", net_money(income, spent), ["wallet-in"] if income > spent else [])):
             col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             col.append(Gtk.Label(label=value, css_classes=["wallet-figure"] + cls))
-            col.append(Gtk.Label(label=label + " this month", css_classes=["dim-label", "caption"]))
+            col.append(Gtk.Label(label=label, css_classes=["dim-label", "caption"]))
             card.append(col)
         return card
 
@@ -1970,26 +1970,37 @@ class MainWindow(Adw.ApplicationWindow):
         d.present(self)
 
 
+# ===================================================================== dialogs
+
+
+def dialog_frame(dialog):
+    """Header bar with Done, and a body that is as tall as its contents (it only scrolls if it must)."""
+    tv = Adw.ToolbarView()
+    hb = Adw.HeaderBar(show_end_title_buttons=False, show_start_title_buttons=False)
+    done_btn = Gtk.Button(label="Done", css_classes=["suggested-action"])
+    done_btn.connect("clicked", lambda *_: dialog.close())
+    hb.pack_end(done_btn)
+    tv.add_top_bar(hb)
+    body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=6, margin_bottom=18,
+                   margin_start=18, margin_end=18)
+    tv.set_content(Gtk.ScrolledWindow(child=body, propagate_natural_height=True,
+                                      hscrollbar_policy=Gtk.PolicyType.NEVER))
+    dialog.set_child(tv)
+    dialog.set_default_widget(done_btn)
+    return tv, body
+
+
 # ===================================================================== package details
 
 
 class PackageDialog(Adw.Dialog):
     def __init__(self, win, p):
-        super().__init__(title="Package", content_width=480, content_height=600)
+        super().__init__(title="Package", content_width=420)
         self.win = win
         self.store = win.store
         self.pid = p["id"]
         self._deleted = False
-        tv = Adw.ToolbarView()
-        hb = Adw.HeaderBar(show_end_title_buttons=False, show_start_title_buttons=False)
-        done_btn = Gtk.Button(label="Done", css_classes=["suggested-action"])
-        done_btn.connect("clicked", lambda *_: self.close())
-        hb.pack_end(done_btn)
-        tv.add_top_bar(hb)
-        page = Adw.PreferencesPage()
-        tv.set_content(page)
-        self.set_child(tv)
-        self.set_default_widget(done_btn)
+        _tv, body = dialog_frame(self)
 
         g = Adw.PreferencesGroup()
         self.name_row = Adw.EntryRow(title="What's in It", text=p["name"])
@@ -1998,53 +2009,45 @@ class PackageDialog(Adw.Dialog):
         self.carrier_row = Adw.ComboRow(title="Carrier",
                                         model=Gtk.StringList.new([track.CARRIERS[k]["name"] for k in self.keys]))
         self.carrier_row.set_selected(self.keys.index(p["carrier"]) if p["carrier"] in self.keys else len(self.keys) - 1)
+        for r in (self.name_row, self.number_row):
+            r.connect("entry-activated", lambda *_: self.close())
         for r in (self.name_row, self.number_row, self.carrier_row):
             g.add(r)
-        page.add(g)
+        body.append(g)
 
-        gs = Adw.PreferencesGroup(title="Status")
+        gs = Adw.PreferencesGroup()
         status, _cls = package_summary(p)
-        srow = Adw.ActionRow(title=GLib.markup_escape_text(status),
-                             subtitle=GLib.markup_escape_text(p.get("detail") or ""), subtitle_lines=3)
+        sub = p.get("detail") or ""
         if p["carrier"] in track.LIVE:
-            checked = f"Checked {ago(p['checked'])}" if p.get("checked") else "Not checked yet"
-            if p.get("error") and p.get("state"):
-                checked += f" · last check failed: {p['error']}"
-            gs.set_description(checked)
+            sub = " · ".join(x for x in (sub, f"checked {ago(p['checked'])}" if p.get("checked") else "") if x)
+        srow = Adw.ActionRow(title=GLib.markup_escape_text(status), subtitle=GLib.markup_escape_text(sub),
+                             subtitle_lines=2)
+        if p["carrier"] in track.LIVE:
             again = Gtk.Button(icon_name="view-refresh-symbolic", css_classes=["flat"], valign=Gtk.Align.CENTER,
                                tooltip_text="Check Now")
             again.connect("clicked", lambda *_: (self.close(), self.win.refresh_packages(ids=[self.pid], manual=True)))
             srow.add_suffix(again)
-        else:
-            received = Adw.SwitchRow(title="Received", active=bool(p.get("received")),
-                                     subtitle="Ideas can't read this carrier's status, so tick it off yourself")
+        web = Gtk.Button(icon_name="adw-external-link-symbolic", css_classes=["flat"], valign=Gtk.Align.CENTER,
+                         tooltip_text=f"Open on {track.carrier_name(p['carrier'])}'s Website")
+        web.connect("clicked", lambda *_: self.win.open_package_site(self.pid))
+        srow.add_suffix(web)
+        gs.add(srow)
+        if p["carrier"] not in track.LIVE:
+            received = Adw.SwitchRow(title="Received", active=bool(p.get("received")))
             received.connect("notify::active", lambda r, _p: self.store.update_package(self.pid, received=r.get_active()))
             gs.add(received)
-        gs.add(srow)
-        web = Adw.ButtonRow(title=f"Open on {track.carrier_name(p['carrier'])}'s Website",
-                            start_icon_name="adw-external-link-symbolic")
-        web.connect("activated", lambda *_: self.win.open_package_site(self.pid))
-        gs.add(web)
-        page.add(gs)
-
-        if p.get("events"):
-            ge = Adw.PreferencesGroup(title="History")
-            for ev in p["events"]:
-                sub = " · ".join(x for x in (ev.get("time"), ev.get("where")) if x)
-                ge.add(Adw.ActionRow(title=GLib.markup_escape_text(ev.get("text") or ev.get("detail") or "Update"),
-                                     subtitle=GLib.markup_escape_text(sub)))
-            page.add(ge)
+        for ev in (p.get("events") or [])[1:4]:          # the latest is the status above
+            when = " · ".join(x for x in (ev.get("time"), ev.get("where")) if x)
+            gs.add(Adw.ActionRow(title=GLib.markup_escape_text(ev.get("text") or ev.get("detail") or "Update"),
+                                 subtitle=GLib.markup_escape_text(when), css_classes=["dim-label"]))
+        body.append(gs)
 
         gx = Adw.PreferencesGroup()
-        copy = Adw.ButtonRow(title="Copy Tracking Number", start_icon_name="edit-copy-symbolic")
-        copy.connect("activated", lambda *_: (self.win.get_clipboard().set(p["number"]),
-                                               self.win.toast("Copied the tracking number")))
-        gx.add(copy)
         delete = Adw.ButtonRow(title="Stop Tracking", start_icon_name="user-trash-symbolic",
-                               css_classes=["destructive-action"])
+                               css_classes=["button", "destructive-action"])
         delete.connect("activated", self._on_delete)
         gx.add(delete)
-        page.add(gx)
+        body.append(gx)
         self.connect("closed", self._apply)
 
     def _on_delete(self, *_):
@@ -2071,86 +2074,71 @@ class PackageDialog(Adw.Dialog):
 
 class ItemDialog(Adw.Dialog):
     def __init__(self, win, item):
-        super().__init__(title="Details", content_width=480, content_height=640)
+        self.is_expense = win.store.list_kind(item["list_id"]) == "wallet"
+        super().__init__(title="Entry" if self.is_expense else "Details", content_width=420)
         self.win = win
         self.store = win.store
         self.item_id = item["id"]
         self._deleted = False
-
-        tv = Adw.ToolbarView()
-        hb = Adw.HeaderBar(show_end_title_buttons=False, show_start_title_buttons=False)
-        done_btn = Gtk.Button(label="Done", css_classes=["suggested-action"])
-        done_btn.connect("clicked", lambda *_: self.close())
-        hb.pack_end(done_btn)
-        tv.add_top_bar(hb)
-        page = Adw.PreferencesPage()
-        tv.set_content(page)
-        self.set_child(tv)
-        self.set_default_widget(done_btn)
+        tv, body = dialog_frame(self)
 
         g = Adw.PreferencesGroup()
         self.title_row = Adw.EntryRow(title="Title", text=item["title"])
         self.title_row.connect("entry-activated", lambda *_: self.close())
         g.add(self.title_row)
-        self.is_expense = self.store.list_kind(item["list_id"]) == "wallet"
         self.flow_row = Adw.ComboRow(title="Type", model=Gtk.StringList.new(["Spent", "Income"]),
                                      visible=self.is_expense)
         self.flow_row.set_selected(1 if item.get("income") else 0)
         g.add(self.flow_row)
         self.amount_row = Adw.EntryRow(title="Amount", input_purpose=Gtk.InputPurpose.NUMBER,
                                        text=f"{item['amount']:.2f}" if item.get("amount") is not None else "")
-        self.day_row = Adw.EntryRow(title="Date (YYYY-MM-DD)", text=core.expense_day(item))
-        for r in (self.amount_row, self.day_row):
-            r.set_visible(self.is_expense)
-            r.connect("entry-activated", lambda *_: self.close())
-            g.add(r)
-        page.add(g)
-
-        gn = Adw.PreferencesGroup(title="Notes")
-        self.notes = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, css_classes=["notes-view"], accepts_tab=False)
-        self.notes.get_buffer().set_text(item["notes"])
-        self.notes.set_size_request(-1, 90)
-        gn.add(Gtk.Frame(child=self.notes, css_classes=["card", "notes-frame"]))
-        page.add(gn)
-
-        self.images_group = Adw.PreferencesGroup(
-            title="Images", description="Paste with Ctrl+V, drop image files here, or add from a folder.")
-        add_img = Gtk.Button(icon_name="list-add-symbolic", css_classes=["flat"], valign=Gtk.Align.CENTER,
-                             tooltip_text="Add Images…")
-        add_img.connect("clicked", self._pick_images)
-        self.images_group.set_header_suffix(add_img)
-        self.images_flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=8, row_spacing=8,
-                                       max_children_per_line=4, min_children_per_line=2, homogeneous=True)
-        self.images_group.add(self.images_flow)
-        page.add(self.images_group)
-        tv.add_controller(image_drop_target(lambda v, x, y: bool(self.attach(import_value(self.store, v))) or True))
-
-        go = Adw.PreferencesGroup(title="Organize")
-        self.list_row = Adw.ComboRow(title="List", model=Gtk.StringList.new([lst["name"] for lst in self.store.lists]))
+        self.amount_row.set_visible(self.is_expense)
+        self.amount_row.connect("entry-activated", lambda *_: self.close())
+        g.add(self.amount_row)
+        self.list_row = Adw.ComboRow(title="List", model=Gtk.StringList.new([lst["name"] for lst in self.store.lists]),
+                                     visible=not self.is_expense)
         ids = [lst["id"] for lst in self.store.lists]
         self.list_row.set_selected(ids.index(item["list_id"]) if item["list_id"] in ids else 0)
-        go.add(self.list_row)
-        self.priority_row = Adw.ComboRow(title="Priority", model=Gtk.StringList.new(core.PRIORITIES))
+        g.add(self.list_row)
+        self.priority_row = Adw.ComboRow(title="Priority", model=Gtk.StringList.new(core.PRIORITIES),
+                                         visible=not self.is_expense)
         self.priority_row.set_selected(item["priority"])
-        self.priority_row.set_visible(not self.is_expense)
-        go.add(self.priority_row)
-        page.add(go)
+        g.add(self.priority_row)
+        body.append(g)
+
+        # Notes, with the images under them (to-dos only).
+        gn = Adw.PreferencesGroup(title="Notes", visible=not self.is_expense)
+        add_img = Gtk.Button(icon_name="insert-image-symbolic", css_classes=["flat"], valign=Gtk.Align.CENTER,
+                             tooltip_text="Add Images… (or paste with Ctrl+V, or drop them here)")
+        add_img.connect("clicked", self._pick_images)
+        gn.set_header_suffix(add_img)
+        self.notes = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, css_classes=["notes-view"], accepts_tab=False)
+        self.notes.get_buffer().set_text(item["notes"])
+        self.notes.set_size_request(-1, 64)
+        gn.add(Gtk.Frame(child=self.notes, css_classes=["card", "notes-frame"]))
+        self.images_flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=8, row_spacing=8,
+                                       max_children_per_line=4, min_children_per_line=2, homogeneous=True,
+                                       margin_top=8)
+        gn.add(self.images_flow)
+        body.append(gn)
+        if not self.is_expense:
+            tv.add_controller(image_drop_target(lambda v, x, y: bool(self.attach(import_value(self.store, v))) or True))
 
         self.claude_group = Adw.PreferencesGroup()
         for key in win.app.agents:
             agent_row = Adw.ButtonRow(title=f"Send to {AGENTS[key]['name']}", start_icon_name=AGENTS[key]["icon"])
             agent_row.connect("activated", self._on_agent, key)
             self.claude_group.add(agent_row)
-        page.add(self.claude_group)
+        body.append(self.claude_group)
         self.list_row.connect("notify::selected", lambda *_: self._sync_claude())
 
         gx = Adw.PreferencesGroup()
         delete = Adw.ButtonRow(title="Delete Entry" if self.is_expense else "Delete To-do",
                                start_icon_name="user-trash-symbolic",
-                               css_classes=["destructive-action"])
+                               css_classes=["button", "destructive-action"])
         delete.connect("activated", self._on_delete)
         gx.add(delete)
-        page.add(gx)
+        body.append(gx)
 
         self._refresh_images()
         self._sync_claude()
@@ -2212,12 +2200,7 @@ class ItemDialog(Adw.Dialog):
 
     def _sync_claude(self):
         lst = self._selected_list()
-        self.claude_group.set_visible(bool(lst.get("folder")) and bool(self.win.app.agents))
-        if lst.get("folder"):
-            names = join_names(AGENTS[k]["name"] for k in self.win.app.agents) if self.win.app.agents else ""
-            self.claude_group.set_description(f"Opens a terminal in {core.short_path(lst['folder'])} and runs "
-                                              f"{names.replace(' and ', ' or ')} with this to-do and its images as "
-                                              "the prompt. It's marked done when it finishes.")
+        self.claude_group.set_visible(bool(lst.get("folder")) and bool(self.win.app.agents) and not self.is_expense)
 
     def _on_agent(self, _row, agent):
         self.close()        # saves edits first, so the agent gets the latest text
@@ -2250,10 +2233,6 @@ class ItemDialog(Adw.Dialog):
                 changes["amount"] = amount
                 if sign is not None:
                     changes["income"] = sign
-            try:
-                changes["spent_on"] = dt.date.fromisoformat(self.day_row.get_text().strip()).isoformat()
-            except ValueError:
-                pass
         changes = {k: v for k, v in changes.items() if item.get(k) != v}
         if changes:
             self.store.update_item(self.item_id, **changes)
