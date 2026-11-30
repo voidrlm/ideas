@@ -107,6 +107,7 @@ def build_css():
     for name, hexc in core.COLORS:
         css += f"""
         .dot.{name}, .color-choice.{name} {{ background-color: {hexc}; }}
+        .list-icon.{name} {{ color: {hexc}; }}
         checkbutton.list-{name} check:checked {{ background-color: {hexc}; color: white; }}
         checkbutton.list-{name} check {{ border-color: alpha({hexc}, 0.7); }}
         """
@@ -719,7 +720,7 @@ class MainWindow(Adw.ApplicationWindow):
         self._git_checking = self._git_again = self._closed = False
 
         self.toasts = Adw.ToastOverlay()
-        self.split = Adw.NavigationSplitView(min_sidebar_width=220, max_sidebar_width=280)
+        self.split = Adw.NavigationSplitView(min_sidebar_width=250, max_sidebar_width=300, sidebar_width_fraction=0.3)
         self.toasts.set_child(self.split)
         self.set_content(self.toasts)
         bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 600sp"))
@@ -885,17 +886,39 @@ class MainWindow(Adw.ApplicationWindow):
         for lst in self.store.lists:
             row = Gtk.ListBoxRow()
             row.list_id = lst["id"]
-            box = Gtk.Box(spacing=12, margin_top=4, margin_bottom=4)
-            box.append(color_dot(lst["color"], 14))
-            box.append(Gtk.Label(label=lst["name"], xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END))
+            # Fixed columns so every row lines up: [dot or icon] name [folder] [push] [count].
+            box = Gtk.Box(spacing=10, margin_top=4, margin_bottom=4)
             kind_icon = {"shopping": "ideas-cart-symbolic", "wallet": "ideas-wallet-symbolic"}.get(lst.get("kind"))
             if kind_icon:
-                box.append(Gtk.Image(icon_name=kind_icon, pixel_size=12, css_classes=["dim-label"]))
+                lead = Gtk.Image(icon_name=kind_icon, pixel_size=14, css_classes=["list-icon", lst["color"]])
+                lead.set_size_request(14, 14)
+            else:
+                lead = color_dot(lst["color"], 14)
+            box.append(lead)
+            box.append(Gtk.Label(label=lst["name"], xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END))
+
+            if lst.get("kind") == "wallet" and not lst.get("folder"):
+                income, spent = self.store.month_totals(lst["id"])
+                box.append(Gtk.Label(label=net_money(income, spent) if income or spent else "", xalign=1,
+                                     css_classes=["sidebar-count"],
+                                     tooltip_text=f"This month: {money(income)} in, {money(spent)} spent"))
+                row.set_child(box)
+                self.sidebar_list.append(row)
+                if lst["id"] == self.list_id:
+                    selected = row
+                continue
+
+            folder = Gtk.Box(valign=Gtk.Align.CENTER)
+            folder.set_size_request(16, -1)
             if lst.get("folder"):
-                box.append(Gtk.Image(icon_name="folder-symbolic", pixel_size=12, css_classes=["dim-label"],
-                                     tooltip_text=core.short_path(lst["folder"])))
+                folder.append(Gtk.Image(icon_name="folder-symbolic", pixel_size=12, css_classes=["dim-label"],
+                                        width_request=16, tooltip_text=core.short_path(lst["folder"])))
+            box.append(folder)
+
+            git = Gtk.Box(valign=Gtk.Align.CENTER)
+            git.set_size_request(26, -1)
             if lst["id"] in self.git_busy:
-                box.append(Gtk.Button(child=Adw.Spinner(), css_classes=["flat", "circular", "git-btn"], sensitive=False,
+                git.append(Gtk.Button(child=Adw.Spinner(), css_classes=["flat", "circular", "git-btn"], sensitive=False,
                                       valign=Gtk.Align.CENTER, tooltip_text="Committing and pushing…"))
             elif self.git_state.get(lst["id"]):
                 repos = self.git_state[lst["id"]]
@@ -904,15 +927,18 @@ class MainWindow(Adw.ApplicationWindow):
                                   css_classes=["flat", "circular", "git-btn"] + (["dirty"] if dirty else []),
                                   tooltip_text=self._git_summary(repos))
                 push.connect("clicked", lambda _b, lid=lst["id"]: self.push_list(lid))
-                box.append(push)
+                git.append(push)
+            box.append(git)
+
             if lst.get("kind") == "wallet":
                 income, spent = self.store.month_totals(lst["id"])
-                box.append(Gtk.Label(label=net_money(income, spent) if income or spent else "",
-                                     css_classes=["sidebar-count"],
-                                     tooltip_text=f"This month: {money(income)} in, {money(spent)} spent"))
+                count = Gtk.Label(label=net_money(income, spent) if income or spent else "", xalign=1,
+                                  css_classes=["sidebar-count"])
             else:
                 n = counts.get(lst["id"], 0)
-                box.append(Gtk.Label(label=str(n) if n else "", css_classes=["sidebar-count"]))
+                count = Gtk.Label(label=str(n) if n else "", xalign=1, css_classes=["sidebar-count"])
+            count.set_size_request(20, -1)
+            box.append(count)
             row.set_child(box)
             self.sidebar_list.append(row)
             if lst["id"] == self.list_id:
