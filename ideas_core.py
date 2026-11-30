@@ -523,7 +523,8 @@ class Store:
 
         mine = [it for it in self.items if it["list_id"] == list_id]
         if self.list_kind(list_id) == "wallet":
-            return [(month, its) for month, its in self.wallet_months(list_id)]
+            entries = [it for _month, its in self.wallet_months(list_id) for it in its]   # newest first
+            return [(None, entries)] if entries else []
         secs = [(None, [it for it in mine if not it["done"]])]
         done = [it for it in mine if it["done"]]
         if show_completed and done:
@@ -540,7 +541,9 @@ class Store:
                 months.setdefault(expense_day(it)[:7], []).append(it)
         out = []
         for month in sorted(months, reverse=True):
-            its = sorted(months[month], key=lambda it: (expense_day(it), it.get("created") or ""), reverse=True)
+            order = {it["id"]: i for i, it in enumerate(self.items)}       # later in the file = added later
+            its = sorted(months[month], key=lambda it: (expense_day(it), it.get("created") or "", order[it["id"]]),
+                         reverse=True)
             out.append((month, its))
         return out
 
