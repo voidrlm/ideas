@@ -33,11 +33,6 @@ DATA_FILE = os.environ.get("IDEAS_DATA") or os.path.join(GLib.get_user_data_dir(
 # login entry it used for notifications is removed.
 OLD_DATA_DIR = os.path.join(GLib.get_user_data_dir(), "reminders")
 OLD_AUTOSTART_FILE = os.path.join(GLib.get_user_config_dir(), "autostart", "io.github.voidrlm.Reminders.desktop")
-TEAMS_SCRIPT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ideas_teams.py")
-# Where to-dos are picked up from: name, helper script and its arguments.
-SOURCES = {
-    "teams": ("Teams", TEAMS_SCRIPT, []),
-}
 
 
 def migrate_old_data():
@@ -278,59 +273,6 @@ def launch_agent(agent, folder, prompt, extra_dirs=(), images=(), marker=None, a
     except GLib.Error as e:
         return f"Couldn't open the terminal for {name}: {e.message}"
     return None
-
-
-# ---------------------------------------------------------------- Microsoft Teams
-
-
-class SourceCheck:
-    """One run of a helper (ideas_teams.py): on_event(dict) for each line it prints, then on_done()."""
-
-    def __init__(self, source, request, login, on_event, on_done):
-        self.on_event, self.on_done = on_event, on_done
-        _label, script, args = SOURCES[source]
-        argv = [sys.executable, script, *args, "--data-dir", os.path.dirname(DATA_FILE)] + (["--login"] if login else [])
-        flags = Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
-        self.proc = Gio.SubprocessLauncher.new(flags).spawnv(argv)       # raises GLib.Error
-        stdin = self.proc.get_stdin_pipe()
-        data = GLib.Bytes.new(json.dumps(request).encode())
-        stdin.write_bytes_async(data, GLib.PRIORITY_DEFAULT, None, lambda s, res: (self._finish_write(s, res)))
-        self.lines = Gio.DataInputStream.new(self.proc.get_stdout_pipe())
-        self._read()
-
-    @staticmethod
-    def _finish_write(stream, res):
-        try:
-            stream.write_bytes_finish(res)
-        except GLib.Error:
-            pass
-        stream.close_async(GLib.PRIORITY_DEFAULT, None, None)
-
-    def _read(self):
-        self.lines.read_line_async(GLib.PRIORITY_DEFAULT, None, self._on_line)
-
-    def _on_line(self, stream, res):
-        try:
-            line, _n = stream.read_line_finish_utf8(res)
-        except GLib.Error:
-            line = None
-        if line is None:                    # the helper has finished
-            self.proc.wait_async(None, lambda p, r: p.wait_finish(r))
-            on_done, self.on_done, self.on_event = self.on_done, None, None
-            if on_done:
-                on_done()
-            return
-        try:
-            event = json.loads(line)
-        except ValueError:
-            event = None
-        if isinstance(event, dict) and self.on_event:
-            self.on_event(event)
-        self._read()
-
-    def cancel(self):
-        self.on_done = self.on_event = None
-        self.proc.force_exit()
 
 
 # ---------------------------------------------------------------- images
@@ -624,8 +566,7 @@ class IdeasApp(Adw.Application):
         d = Adw.ShortcutsDialog()
         for title, items in (
             ("To-dos", [("New to-do", "<Control>n"), ("Search", "<Control>f"),
-                        ("Show or hide completed", "<Control>h"), ("Paste an image", "<Control>v"),
-                        ("Check Teams for tasks", "<Control>t")]),
+                        ("Show or hide completed", "<Control>h"), ("Paste an image", "<Control>v")]),
             ("General", [("New list", "<Control><Shift>n"), ("Keyboard shortcuts", "<Control>question"),
                          ("Close window", "<Control>w"), ("Quit", "<Control>q")]),
         ):
@@ -639,8 +580,7 @@ class IdeasApp(Adw.Application):
         Adw.AboutDialog(
             application_name=APP_NAME, application_icon=APP_ID, version=VERSION, developer_name="Arjun",
             comments="Lists of ideas and to-dos with notes and images. Send a to-do to Claude Code, "
-                     "Codex or OpenRouter, commit and push a list's project folder, and pick up "
-                     "tasks from unread Teams chats.",
+                     "Codex or OpenRouter, and commit and push a list's project folder.",
             website="https://github.com/voidrlm/ideas",
         ).present(self.window)
 
@@ -661,8 +601,6 @@ class MainWindow(Adw.ApplicationWindow):
         self.list_id = st.get("last_list") if self.store.get_list(st.get("last_list")) else self.store.lists[0]["id"]
         self._building = False
         self.pending_images = []
-        self.checks = {}                # source -> the SourceCheck running for it
-        self.check_status = {}          # source -> what that check is doing
         self.git_state = {}             # list id -> every repository under its folder (with what is uncommitted or unpushed)
         self.git_busy = set()           # list ids being committed and pushed right now
         self._git_checking = self._git_again = self._closed = False
@@ -697,9 +635,6 @@ class MainWindow(Adw.ApplicationWindow):
     def _on_close_request(self, _win):
         self._closed = True
         GLib.source_remove(self._git_timer)
-        for check in self.checks.values():
-            check.cancel()
-        self.checks.clear()
         self._clear_pending()
         st = self.store.settings
         st["window_maximized"] = self.is_maximized()
@@ -736,12 +671,14 @@ class MainWindow(Adw.ApplicationWindow):
         add("list-agent", lambda a, v: self._send_target(v.get_string(), whole_list=True), "s")
         add("open-agent", lambda a, v: self.open_agent(v.get_string()), "s")
         add("list-push", lambda a, v: self.push_list(v.get_string()), "s")
-        add("teams-check", lambda *a: self.check_source("teams"), accels=["<Control>t"])
-        add("teams-login", lambda *a: self.check_source("teams", login=True))
         show = Gio.SimpleAction.new_stateful("show-completed", None,
                                              GLib.Variant("b", self.store.settings["show_completed"]))
         show.connect("change-state", self._on_show_completed)
         self.add_action(show)
+        pick = Gio.SimpleAction.new_stateful("agent", GLib.VariantType.new("s"),
+                                             GLib.Variant("s", self.store.settings.get("agent") or "claude"))
+        pick.connect("change-state", self._on_pick_agent)
+        self.add_action(pick)
         self.app.set_accels_for_action("win.show-completed", ["<Control>h"])
 
     def _send_target(self, target, whole_list):
@@ -754,6 +691,29 @@ class MainWindow(Adw.ApplicationWindow):
         else:
             self.send_to_agent([oid], agent=agent)
 
+    def _on_pick_agent(self, action, value):
+        """The header dropdown picks the agent: the main button opens it and each to-do sends to it."""
+        if value.get_string() not in LAUNCHERS:
+            return
+        action.set_state(value)
+        self.store.set_setting("agent", value.get_string())
+        self.refresh(sidebar=False)
+
+    def picked_launcher(self):
+        """The agent picked in the header, if it's installed; else Claude Code (or whatever there is)."""
+        key = self.store.settings.get("agent")
+        if key in self.app.launchers:
+            return key
+        return "claude" if "claude" in self.app.launchers else next(iter(self.app.launchers), None)
+
+    def row_agents(self):
+        """The agents each to-do shows a send button for: just the picked one.  OpenCode can't be sent
+        to-dos, so with it picked the rows offer Claude Code (or the first agent there is)."""
+        key = self.picked_launcher()
+        if key in self.app.agents:
+            return [key]
+        return ["claude"] if "claude" in self.app.agents else list(self.app.agents)[:1]
+
     def _on_show_completed(self, action, value):
         action.set_state(value)
         self.store.set_setting("show_completed", value.get_boolean())
@@ -765,22 +725,12 @@ class MainWindow(Adw.ApplicationWindow):
         hb = Adw.HeaderBar()
         menu = Gio.Menu()
         menu.append("New List", "win.new-list")
-        teams = Gio.Menu()
-        teams.append("Check Teams for Tasks", "win.teams-check")
-        teams.append("Sign In to Teams…", "win.teams-login")
-        menu.append_section(None, teams)
         sec = Gio.Menu()
         sec.append("Keyboard Shortcuts", "app.shortcuts")
         sec.append("About Ideas", "app.about")
         menu.append_section(None, sec)
         hb.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, tooltip_text="Main Menu",
                                    primary=True))
-        self.teams_stack = Gtk.Stack()
-        self.teams_stack.add_named(Gtk.Image(icon_name="chat-message-new-symbolic"), "idle")
-        self.teams_stack.add_named(Adw.Spinner(), "busy")
-        self.teams_btn = Gtk.Button(child=self.teams_stack, action_name="win.teams-check")
-        hb.pack_start(self.teams_btn)
-        self._sync_busy()
         tv.add_top_bar(hb)
 
         self.sidebar_list = Gtk.ListBox(css_classes=["navigation-sidebar"])
@@ -1149,7 +1099,7 @@ class MainWindow(Adw.ApplicationWindow):
             box.append(tb)
         if lst.get("folder") and not it["done"]:
             buttons = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
-            for key in self.app.agents:
+            for key in self.row_agents():
                 name = AGENTS[key]["name"]
                 sent = bool(it.get("claude_sent_at")) and key == agent
                 label = f"Send to {name} again" if sent else f"Send to {name}"
@@ -1345,73 +1295,9 @@ class MainWindow(Adw.ApplicationWindow):
             return [p for p in everything if p != path and p.startswith(path.rstrip(os.sep) + os.sep)]
         in_background(lambda: [gitx.commit_and_push(st["path"], smart, st["name"], nested(st["path"])) for st in repos], done)
 
-    # -- Microsoft Teams
-
-    def _sync_busy(self):
-        """The header button spins while any check runs; its tooltip says what they are doing."""
-        self.teams_stack.set_visible_child_name("busy" if self.checks else "idle")
-        status = "\n".join(self.check_status.get(src) or f"Checking {SOURCES[src][0]}…" for src in self.checks)
-        self.teams_btn.set_tooltip_text(status or "Check Teams for Tasks (Ctrl+T)\n"
-                                        "Reads your unread chats without marking them as read")
-
-    def check_source(self, source, login=False):
-        """Look through unread Teams chats for things to do and add them to that source's list."""
-        if source in self.checks:
-            return
-        label = SOURCES[source][0]
-        got = {"answer": False}
-
-        def on_event(ev):
-            kind = ev.get("event")
-            if kind == "status":
-                self.check_status[source] = ev.get("text")
-                self._sync_busy()
-                if ev.get("toast"):
-                    self.toast(ev.get("text", ""))
-            elif kind == "login":
-                got["answer"] = True
-                self.toast(f"Sign in to {label} to check it for tasks",
-                           action=("Sign In", lambda: self.check_source(source, login=True)))
-            elif kind == "error":
-                got["answer"] = True
-                self.toast(ev.get("text") or f"{label} check failed")
-            elif kind == "result":
-                got["answer"] = True
-                self._source_result(source, ev)
-
-        def on_done():
-            self.checks.pop(source, None)
-            self.check_status.pop(source, None)
-            self._sync_busy()
-            if not got["answer"]:
-                self.toast(f"The {label} check stopped unexpectedly")
-
-        try:
-            self.checks[source] = SourceCheck(source, self.store.teams_request(), login, on_event, on_done)
-        except GLib.Error as e:
-            self.toast(f"Couldn't start the {label} check: {e.message}")
-            return
-        self.check_status[source] = f"Checking {label}…"
-        self._sync_busy()
-
-    def _source_result(self, source, ev):
-        label = SOURCES[source][0]
-        added = self.store.add_teams_tasks(ev.get("tasks"), ev.get("checked"))
-        what = "new Teams message"
-        if not added:
-            n = ev.get("messages") or 0
-            self.toast(f"No tasks for you in {plural(n, what)}" if n else f"Nothing new in {label}")
-            return
-        ids = [it["id"] for it in added]
-        self.list_id = added[0]["list_id"]          # show the list they went to
-        if self.search_bar.get_search_mode():
-            self.search_bar.set_search_mode(False)
-        self.refresh(scroll_top=True)
-        self.toast(f"Added {plural(len(added), 'to-do')} from {label}", lambda: self.store.delete_items(ids))
-
     def _render_launchers(self, folder):
         """The header buttons that open a coding agent in the list's folder."""
-        shown = (folder, tuple(self.app.launchers)) if folder else None
+        shown = (folder, tuple(self.app.launchers), self.picked_launcher()) if folder else None
         if shown == self._launch_shown:
             return
         self._launch_shown = shown
@@ -1420,9 +1306,9 @@ class MainWindow(Adw.ApplicationWindow):
         self.launch_box.set_visible(bool(shown and self.app.launchers))
         if not shown:
             return
-        # One split button: the main part opens Claude Code, the arrow lists every agent.
+        # One split button: the main part opens the picked agent, the arrow picks another one.
         where = core.short_path(folder)
-        default = "claude" if "claude" in self.app.launchers else next(iter(self.app.launchers))
+        default = self.picked_launcher()
         tip = f"Open {LAUNCHERS[default]['name']} in {where}"
         icon = Gtk.Image(icon_name=LAUNCHERS[default]["icon"], css_classes=[f"launch-{default}"])
         if len(self.app.launchers) == 1:
@@ -1431,10 +1317,10 @@ class MainWindow(Adw.ApplicationWindow):
             menu = Gio.Menu()
             for key in self.app.launchers:
                 item = Gio.MenuItem.new(LAUNCHERS[key]["name"], None)
-                item.set_action_and_target_value("win.open-agent", GLib.Variant("s", key))
+                item.set_action_and_target_value("win.agent", GLib.Variant("s", key))
                 menu.append_item(item)
             btn = Adw.SplitButton(child=icon, menu_model=menu, tooltip_text=tip,
-                                  dropdown_tooltip=f"Open Another Agent in {where}")
+                                  dropdown_tooltip="Choose Agent")
         btn.update_property([Gtk.AccessibleProperty.LABEL], [tip])
         btn.set_action_name("win.open-agent")
         btn.set_action_target_value(GLib.Variant("s", default))
@@ -1679,13 +1565,6 @@ class ItemDialog(Adw.Dialog):
             self.claude_group.add(agent_row)
         page.add(self.claude_group)
         self.list_row.connect("notify::selected", lambda *_: self._sync_claude())
-
-        if item.get("teams_url"):
-            gt = Adw.PreferencesGroup(description="Opening the message in Teams marks that chat as read.")
-            teams_row = Adw.ButtonRow(title="Open in Teams", start_icon_name="chat-message-new-symbolic")
-            teams_row.connect("activated", lambda *_: Gtk.UriLauncher.new(item["teams_url"]).launch(self.win, None, None))
-            gt.add(teams_row)
-            page.add(gt)
 
         gx = Adw.PreferencesGroup()
         delete = Adw.ButtonRow(title="Delete To-do", start_icon_name="user-trash-symbolic",

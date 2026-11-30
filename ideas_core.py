@@ -23,6 +23,7 @@ COLOR_NAMES = [c[0] for c in COLORS]
 
 DEFAULT_SETTINGS = {
     "show_completed": False,
+    "agent": "claude",        # the agent picked in the header: opened there, and the one to-dos show a button for
 }
 
 ITEM_DEFAULTS = {
@@ -37,15 +38,13 @@ ITEM_DEFAULTS = {
     "claude_run": None,       # id of the Claude Code session working on it; cleared when that finishes
     "agent": None,            # which coding agent it was last sent to ("claude", "codex", "openrouter")
     "images": (),             # file names in Store.images_dir (always replaced, never mutated)
-    "teams_id": None,         # "<message id>@<chat id>" of the Teams message it came from
-    "teams_url": None,        # link that opens that message in Teams
 }
 
+# Left over from the Teams reader, which was removed: dropped when the data is loaded.
+OLD_ITEM_KEYS = ("teams_id", "teams_url")
+OLD_SETTINGS = ("teams_checked",)
+
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
-
-TEAMS_LIST = "Teams"          # the list Teams to-dos go to (made when first needed)
-TEAMS_CHATS_KEPT = 300        # chats whose "checked up to here" bookmark is remembered
-
 
 def new_id():
     return uuid.uuid4().hex[:12]
@@ -154,7 +153,11 @@ class Store:
         self.items = [dict(ITEM_DEFAULTS, **it) for it in data.get("items", []) if it.get("id")]
         for it in self.items:
             it["images"] = list(it["images"] or ())
+            for key in OLD_ITEM_KEYS:
+                it.pop(key, None)
         self.settings = dict(DEFAULT_SETTINGS, **data.get("settings", {}))
+        for key in OLD_SETTINGS:
+            self.settings.pop(key, None)
         if not self.lists:
             self.lists = [{"id": new_id(), "name": "Ideas", "color": "blue", "folder": None}]
         ids = {lst["id"] for lst in self.lists}
@@ -391,50 +394,6 @@ class Store:
         if i != j:
             self.lists.insert(j, self.lists.pop(i))
             self.changed()
-
-    # -- Microsoft Teams
-
-    def teams_request(self):
-        """What the Teams check needs to know: how far earlier checks got in each chat."""
-        return {"checked": dict(self.settings.get("teams_checked") or {})}
-
-    def teams_list(self, create=False):
-        lst = next((x for x in self.lists if x["name"].strip().lower() == TEAMS_LIST.lower()), None)
-        if not lst and create:
-            lst = {"id": new_id(), "name": TEAMS_LIST, "color": "purple", "folder": None}
-            self.lists.append(lst)
-        return lst
-
-    def add_teams_tasks(self, tasks, checked=None):
-        """Add the to-dos a Teams check found and remember how far it got.  Returns the new items.
-
-        They all go to the "Teams" list.  A message that already has a to-do isn't added again.
-        """
-        have = {it["teams_id"] for it in self.items if it.get("teams_id")}
-        added = []
-        for t in tasks or []:
-            title = (t.get("title") or "").strip()
-            if not title or (t.get("teams_id") and t["teams_id"] in have):
-                continue
-            lst = self.teams_list(create=True)
-            prio = t.get("priority")
-            item = dict(ITEM_DEFAULTS, id=new_id(), title=title, notes=t.get("notes") or "", created=now_str(),
-                        list_id=lst["id"], priority=prio if prio in (0, 1, 2, 3) else 0, images=[],
-                        teams_id=t.get("teams_id"), teams_url=t.get("url"))
-            self.items.append(item)
-            added.append(item)
-        marks = dict(self.settings.get("teams_checked") or {})
-        for chat, msg in (checked or {}).items():
-            try:
-                if int(msg) > int(marks.get(chat) or 0):
-                    marks[chat] = str(msg)
-            except (TypeError, ValueError):
-                pass
-        if len(marks) > TEAMS_CHATS_KEPT:     # keep the chats with the newest messages
-            marks = dict(sorted(marks.items(), key=lambda kv: int(kv[1]))[-TEAMS_CHATS_KEPT:])
-        self.settings["teams_checked"] = marks
-        self.changed()
-        return added
 
     def set_setting(self, key, value):
         if self.settings.get(key) != value:

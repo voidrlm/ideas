@@ -64,9 +64,8 @@ cd ideas && ./install.sh
 - **Lists with colours.** Tick to-dos off; show or clear completed ones per list; search everything.
 - **Fast capture.** Type and press <kbd>Enter</kbd>. `!`, `!!` or `!!!` set the priority, and `#ListName` files the to-do in another list.
 - **Notes and images.** Paste screenshots with <kbd>Ctrl</kbd>+<kbd>V</kbd>, drag and drop images, or add them from a folder.
-- **Send to Claude Code, Codex or OpenRouter.** Link a list to a project folder and every to-do gets a button for each coding agent you have. [More below](#send-to-claude-code).
+- **Send to Claude Code, Codex or OpenRouter.** Link a list to a project folder, pick an agent in the header, and every to-do gets a button that sends it there. [More below](#send-to-claude-code).
 - **Commit and push.** A list whose folder holds a git repository (the folder itself or any subfolder) shows a push button, highlighted when there is work to push. It commits with a generated message and pushes, even across several repositories in one folder.
-- **Tasks from Microsoft Teams** (optional). Pulls the things people asked you to do in unread Teams chats into a list, without marking anything as read. [More below](#tasks-from-microsoft-teams).
 - **Undo** for deletes and completions, and a full set of keyboard shortcuts.
 - **Private.** Everything is kept in one JSON file on your computer. No account, no cloud, no tracking.
 
@@ -93,8 +92,10 @@ and the to-do is ticked off when it finishes its reply. To pick the OpenRouter m
 `IDEAS_OPENROUTER_MODEL`, for example `export IDEAS_OPENROUTER_MODEL=openai/gpt-5` in `~/.profile`;
 otherwise OpenRouter's default for Claude Code is used. Your OpenRouter key is read in the terminal and never put on a command line.
 
-To just open an agent in the folder, with nothing to do yet, use the icons at the left of the header bar.
-[OpenCode](https://opencode.ai) gets one there too when the `opencode` command is installed.
+The button at the left of the header bar opens the chosen agent in the folder with nothing to do yet;
+its arrow picks the agent, and each to-do then shows a button for that agent only (right-click a to-do
+to send it to any of them). [OpenCode](https://opencode.ai) is listed there too when the `opencode`
+command is installed; it can't be sent to-dos, so with it chosen the to-dos offer Claude Code.
 
 Use the list menu to send all open to-dos at once. If you close Claude Code before it finishes, the
 to-do simply stays open. Sessions that finish while Ideas is closed are picked up the next time it opens.
@@ -114,16 +115,6 @@ inside another is committed on its own and never swallowed into the outer one. I
 commit is kept and the button pushes it next time.
 
 `smart-commit` works on its own from a terminal too: `./smart-commit --help`.
-
-## Tasks from Microsoft Teams
-
-Press the button at the top of the sidebar (<kbd>Ctrl</kbd>+<kbd>T</kbd>). Ideas reads your **unread**
-Teams chats and adds the things you've been asked to do to a **Teams** list, with who asked and the
-original message in the notes.
-
-- **Nothing changes in Teams.** Chats stay unread. Ideas reads them with plain GET requests and keeps its own note of how far it has looked.
-- **No Azure app or admin consent needed.** A private Chromium (Playwright) signs in to Teams on the web once, in a window, and then runs unseen. It is set up automatically in `~/.local/share/ideas/teams-venv`.
-- **Claude Code decides what counts as a task.** New messages are passed to `claude -p` with no tools allowed. This uses your own Claude Code sign-in.
 
 ## Keyboard and command line
 
@@ -160,8 +151,8 @@ Your lists are kept in `~/.local/share/ideas` unless you delete that folder.
 ## Contributing
 
 Bug reports and pull requests are welcome. Ideas is plain Python with no build step:
-`ideas_core.py` holds the data model (no GTK), `ideas.py` the interface, `ideas_git.py` the
-commit-and-push feature and `ideas_teams.py` the Teams reader. Run `./ideas` from a clone to try your changes.
+`ideas_core.py` holds the data model (no GTK), `ideas.py` the interface and `ideas_git.py` the
+commit-and-push feature. Run `./ideas` from a clone to try your changes.
 
 If Ideas is useful to you, please ⭐ **star the repo**. It helps other people find it.
 
