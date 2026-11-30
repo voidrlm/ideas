@@ -66,10 +66,10 @@ cd ideas && ./install.sh
 - **Notes and images.** Paste screenshots with <kbd>Ctrl</kbd>+<kbd>V</kbd>, drag and drop images, or add them from a folder.
 - **Send to Claude Code, Codex or OpenRouter.** Link a list to a project folder, pick an agent in the header, and every to-do gets a button that sends it there. [More below](#send-to-claude-code).
 - **Commit and push.** A list whose folder holds a git repository (the folder itself or any subfolder) shows a push button, highlighted when there is work to push. It commits with a generated message and pushes, even across several repositories in one folder.
-- **Shopping, with package tracking.** A built-in Shopping list holds what to buy and the packages on their way. Paste a tracking number and it's recognised (OnTrac, UPS, USPS, FedEx, DHL, Amazon). [More below](#shopping-and-packages).
+- **Shopping, with package tracking.** A built-in Shopping list holds what to buy and the packages on their way. **Fetch All** brings in your Walmart, AliExpress and Amazon orders that haven't arrived yet; or paste a tracking number and it's recognised (OnTrac, UPS, USPS, FedEx, DHL, Amazon). [More below](#shopping-and-packages).
 - **Wallet.** A built-in list of money in and out: type “Lunch 12.50” for spending or “Salary +2000” for income. It shows this month's income, spending and balance above the entries.
 - **Undo** for deletes and completions, and a full set of keyboard shortcuts.
-- **Private.** Everything is kept in one JSON file on your computer. No account, no cloud. The only thing sent anywhere is an OnTrac tracking number, to OnTrac, to read its status.
+- **Private.** Everything is kept in one JSON file on your computer. No account, no cloud. Ideas only goes online to read an OnTrac tracking number's status from OnTrac, and, when you press Fetch All, your own orders from Walmart, AliExpress and Amazon.
 
 ## Send to Claude Code
 
@@ -130,6 +130,24 @@ carrier is worked out from the number, and you can change it.
 - **UPS, USPS, FedEx, DHL and Amazon** don't publish tracking without an account, so their packages open on the carrier's website. Tick them off as **Received** when they arrive.
 
 **Clear Delivered Packages** in the list menu removes the ones that have arrived.
+
+### Fetch All: your orders from Walmart, AliExpress and Amazon
+
+Press **Fetch All** beside **Packages**. Ideas reads every order that hasn't been delivered yet and
+lists it with what's in it, the store's own status and arrival date, and its tracking number once
+it has one. An order fetched earlier that has since been delivered (or cancelled) is removed.
+
+- **No passwords in Ideas.** It uses the sign-ins of your Google Chrome: the cookies of the Chrome
+  profile that is signed in to the stores are copied into a private profile of its own
+  (`~/.cache/ideas/chrome-orders`), and Chrome reads the order pages there with no window. Your own
+  Chrome is never touched and can stay open. Sign in to a store in Chrome first; a store you aren't
+  signed in to is named in the message after a fetch.
+- **The first Fetch All sets itself up** (`~/.local/share/ideas/orders-runtime`: a Python with
+  [Playwright](https://playwright.dev/python/) to drive Chrome; no browser is downloaded).
+- Walmart and AliExpress are read from the data their own order pages load; Amazon from its order
+  cards. A store that changes its pages can break its part until Ideas is updated.
+- From a terminal: `python3 ideas_orders.py [walmart|aliexpress|amazon] [--show]` prints what it
+  finds as JSON (run it with `~/.local/share/ideas/orders-runtime/bin/python`; `--show` opens a window).
 
 ## Wallet
 

@@ -1,6 +1,8 @@
 """Data and storage for the to-do lists.  No GTK in here, so it can be tested alone."""
 
 import datetime as dt
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -66,7 +68,18 @@ PACKAGE_DEFAULTS = {
     "checked": None,          # when the status was last read
     "error": None,            # why the last check failed
     "received": False,        # ticked off by hand (for carriers whose status Ideas can't read)
+    # Filled by Fetch All (ideas_orders) for an order fetched from a store:
+    "store": None,            # walmart / aliexpress / amazon
+    "order": "",              # the store's order number
+    "url": "",                # the order on the store's site
+    "track_url": "",          # the store's own tracking page for it
+    "order_status": "",       # what the store says, e.g. "Arrives by Wed, Dec 2"
+    "order_state": None,      # pending / transit / out / delayed, as the store sees it
+    "order_eta": None,        # YYYY-MM-DD the store promises
+    "fetched": None,          # when the store was last read
 }
+
+STORE_NAMES = {"walmart": "Walmart", "aliexpress": "AliExpress", "amazon": "Amazon"}
 
 # Left over from the Teams reader, which was removed: dropped when the data is loaded.
 OLD_ITEM_KEYS = ("teams_id", "teams_url")
@@ -76,6 +89,30 @@ IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 
 def new_id():
     return uuid.uuid4().hex[:12]
+
+
+def order_name(items):
+    """What a fetched order holds, as one line: the first item, and how many more."""
+    items = [i.strip() for i in items or () if i and i.strip()]
+    if not items:
+        return ""
+    return items[0] + (f" + {len(items) - 1} more" if len(items) > 1 else "")
+
+
+def order_carrier(number, service=None):
+    """The carrier of a fetched order's tracking number, or the one its store names."""
+    found = track.detect_carrier(number) if number else None
+    if found:
+        return found
+    s = (service or "").lower()
+    for key, info in track.CARRIERS.items():
+        if key != "other" and info["name"].lower() in s:
+            return key
+    return "other"
+
+
+def _hash_password(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 200_000)
 
 
 def now_str():
@@ -547,6 +584,29 @@ class Store:
             out.append((month, its))
         return out
 
+    def wallet_has_password(self):
+        return bool(self.settings.get("wallet_lock"))
+
+    def set_wallet_password(self, password):
+        """Lock the Wallet behind a password, or with None take the lock off.  Only a salted hash is kept."""
+        if password:
+            salt = os.urandom(16)
+            self.settings["wallet_lock"] = {"salt": salt.hex(), "hash": _hash_password(password, salt).hex()}
+        else:
+            self.settings.pop("wallet_lock", None)
+        self.changed()
+
+    def check_wallet_password(self, password):
+        lock = self.settings.get("wallet_lock")
+        if not lock:
+            return True
+        try:
+            want = bytes.fromhex(lock["hash"])
+            got = _hash_password(password or "", bytes.fromhex(lock["salt"]))
+        except (KeyError, TypeError, ValueError):
+            return False
+        return hmac.compare_digest(want, got)
+
     def month_totals(self, list_id, month=None):
         """(income, spent) in one month (this month by default)."""
         month = month or dt.date.today().isoformat()[:7]
@@ -560,6 +620,8 @@ class Store:
 
     def find_package(self, number):
         n = track.normalize(number)
+        if not n:
+            return None
         return next((p for p in self.packages if p["number"] == n), None)
 
     def add_package(self, number, name="", carrier=None):
@@ -622,6 +684,52 @@ class Store:
             self.packages = [p for p in self.packages if not self.package_done(p)]
             self.changed()
         return removed
+
+    def sync_orders(self, result):
+        """Bring the packages in line with what Fetch All read (ideas_orders.run).
+
+        Each undelivered order is matched to a package by its tracking number, else by store + order
+        number, and updated or added.  A package fetched from a store before that the store no longer
+        lists as on its way (delivered, cancelled) is removed.  A store that couldn't be read is left
+        exactly as it was.  Returns {"added", "updated", "removed": [package...], "errors": {store: why}}.
+        """
+        out = {"added": [], "updated": [], "removed": [], "errors": {}}
+        when = now_str()
+        for store, res in (result.get("stores") or {}).items():
+            if not res.get("ok"):
+                out["errors"][store] = res.get("error") or "Couldn't be read"
+                continue
+            seen = set()
+            for o in res.get("orders") or []:
+                n = track.normalize(o.get("tracking"))
+                p = self.find_package(n) or next(
+                    (q for q in self.packages if q.get("store") == store and q.get("order") == o.get("order")), None)
+                fields = {"store": store, "order": o.get("order") or "", "url": o.get("url") or "",
+                          "track_url": o.get("tracking_url") or "", "order_status": o.get("status") or "",
+                          "order_state": o.get("state"), "order_eta": o.get("eta"), "fetched": when}
+                name = order_name(o.get("items"))
+                if p:
+                    if name and (not p["name"] or p.get("store")):     # never over a name the user typed
+                        fields["name"] = name
+                    if n and n != p["number"]:
+                        fields.update(number=n, carrier=order_carrier(n, o.get("service")), state=None,
+                                      status="", detail="", where="", eta=None, delivered_at=None, events=[],
+                                      checked=None, error=None)
+                    p.update(fields)
+                    out["updated"].append(p)
+                else:
+                    p = dict(PACKAGE_DEFAULTS, id=new_id(), number=n, name=name, created=when,
+                             carrier=order_carrier(n, o.get("service")), events=[], **fields)
+                    self.packages.insert(0, p)
+                    out["added"].append(p)
+                seen.add(p["id"])
+            gone = [p for p in self.packages if p.get("store") == store and p["id"] not in seen]
+            if gone:
+                self.packages = [p for p in self.packages if p not in gone]
+                out["removed"].extend(gone)
+        self.settings["orders_fetched"] = when
+        self.changed()
+        return out
 
     def restore_packages(self, removed):
         for saved in removed:

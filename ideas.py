@@ -26,6 +26,7 @@ from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gtk
 
 import ideas_core as core  # noqa: E402
 import ideas_git as gitx  # noqa: E402
+import ideas_orders as orders  # noqa: E402
 import ideas_track as track  # noqa: E402
 
 APP_ID = "io.github.voidrlm.Ideas"
@@ -93,6 +94,8 @@ def build_css():
     for key, info in track.CARRIERS.items():
         c = info["color"]
         css += f".carrier-{key} {{ color: {c}; background-color: alpha({c}, 0.16); }}\n"
+    for key, c in STORE_COLORS.items():
+        css += f".store-{key} {{ color: {c}; background-color: alpha({c}, 0.16); }}\n"
     for key, agent in AGENTS.items():
         c = agent["color"]
         css += f"""
@@ -502,10 +505,26 @@ def ago(iso):
     return plural(int(secs // 86400), "day") + " ago"
 
 
+STORE_COLORS = {"walmart": "#0071dc", "aliexpress": "#e43225", "amazon": "#ff9900"}
+
+
+def package_site(p):
+    """(url, name) of the page that shows where a package is: the carrier's, or for an order fetched
+    from a store that has no tracking number (or a carrier Ideas doesn't know) the store's own."""
+    if p.get("store") and (not p["number"] or p["carrier"] == "other"):
+        return p.get("track_url") or p.get("url"), core.STORE_NAMES.get(p["store"], "the Store")
+    return track.tracking_url(p["carrier"], p["number"]), track.carrier_name(p["carrier"])
+
+
 def package_summary(p):
     """(status line, css class) for a package row."""
     if p.get("received") and p.get("state") != "delivered":
         return "Received", "pkg-delivered"
+    if p.get("order_status") and not (p["carrier"] in track.LIVE and p.get("state")):
+        parts = [p["order_status"]]
+        if p.get("order_eta") and not re.search(r"\d", p["order_status"]):     # unless it already says when
+            parts.append(f"arriving {track.friendly_date(p['order_eta'])}")
+        return " · ".join(parts), {"delayed": "pkg-delayed", "out": "pkg-out"}.get(p.get("order_state"), "dim-label")
     if p["carrier"] not in track.LIVE:
         return f"Open on {track.carrier_name(p['carrier'])} to see where it is", "dim-label"
     if p.get("error") and not p.get("state"):
@@ -717,6 +736,8 @@ class MainWindow(Adw.ApplicationWindow):
         self.git_state = {}             # list id -> every repository under its folder (with what is uncommitted or unpushed)
         self.git_busy = set()           # list ids being committed and pushed right now
         self.pkg_busy = set()           # package ids whose status is being read right now
+        self.orders_busy = False        # Fetch All is reading the stores right now
+        self.wallet_open = False        # the Wallet's password was typed; it locks again when you leave it
         self._git_checking = self._git_again = self._closed = False
 
         self.toasts = Adw.ToastOverlay()
@@ -792,6 +813,10 @@ class MainWindow(Adw.ApplicationWindow):
         add("open-agent", lambda a, v: self.open_agent(v.get_string()), "s")
         add("list-push", lambda a, v: self.push_list(v.get_string()), "s")
         add("package-add", lambda *a: self.add_package_dialog())
+        add("wallet-lock", lambda *a: self.lock_wallet())
+        add("wallet-password", lambda *a: self.wallet_password_dialog())
+        add("wallet-password-remove", lambda *a: self.wallet_password_dialog(remove=True))
+        add("orders-fetch", lambda *a: self.fetch_orders())
         add("packages-refresh", lambda *a: self.refresh_packages(manual=True))
         add("packages-clear", lambda *a: self.clear_done_packages())
         add("package-open", lambda a, v: self.open_package(v.get_string()), "s")
@@ -898,10 +923,7 @@ class MainWindow(Adw.ApplicationWindow):
             box.append(Gtk.Label(label=lst["name"], xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END))
 
             if lst.get("kind") == "wallet" and not lst.get("folder"):
-                income, spent = self.store.month_totals(lst["id"])
-                box.append(Gtk.Label(label=net_money(income, spent) if income or spent else "", xalign=1,
-                                     css_classes=["sidebar-count"],
-                                     tooltip_text=f"This month: {money(income)} in, {money(spent)} spent"))
+                box.append(self._wallet_count(lst["id"]))
                 row.set_child(box)
                 self.sidebar_list.append(row)
                 if lst["id"] == self.list_id:
@@ -931,9 +953,7 @@ class MainWindow(Adw.ApplicationWindow):
             box.append(git)
 
             if lst.get("kind") == "wallet":
-                income, spent = self.store.month_totals(lst["id"])
-                count = Gtk.Label(label=net_money(income, spent) if income or spent else "", xalign=1,
-                                  css_classes=["sidebar-count"])
+                count = self._wallet_count(lst["id"])
             else:
                 n = counts.get(lst["id"], 0)
                 count = Gtk.Label(label=str(n) if n else "", xalign=1, css_classes=["sidebar-count"])
@@ -949,10 +969,23 @@ class MainWindow(Adw.ApplicationWindow):
         self.sidebar_list.select_row(selected)
         self._building = False
 
+    def _wallet_count(self, list_id):
+        """The sidebar's figure for the Wallet: this month's balance, or a lock while it's locked."""
+        if self._wallet_locked():
+            return Gtk.Image(icon_name="system-lock-screen-symbolic", pixel_size=12, halign=Gtk.Align.END,
+                             css_classes=["dim-label"], tooltip_text="Locked")
+        income, spent = self.store.month_totals(list_id)
+        return Gtk.Label(label=net_money(income, spent) if income or spent else "", xalign=1,
+                         css_classes=["sidebar-count"],
+                         tooltip_text=f"This month: {money(income)} in, {money(spent)} spent")
+
     def _on_sidebar_selected(self, _lb, row):
         if self._building or row is None:
             return
         if row.list_id != self.list_id:
+            if self.store.list_kind(self.list_id) == "wallet" and self.wallet_open:
+                self.wallet_open = False          # leaving the Wallet locks it again
+                GLib.idle_add(lambda: self._rebuild_sidebar() and False)
             self.list_id = row.list_id
             if self.search_bar.get_search_mode():
                 self.search_bar.set_search_mode(False)
@@ -1048,6 +1081,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.content_stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
         self.content_stack.add_named(Adw.Clamp(maximum_size=720, child=self.items_box), "items")
         self.content_stack.add_named(self.empty, "empty")
+        self.content_stack.add_named(self._build_lock_page(), "locked")
         self.scroller.set_child(self.content_stack)
         body.append(self.scroller)
 
@@ -1187,9 +1221,10 @@ class MainWindow(Adw.ApplicationWindow):
         self.content_page.set_title(title)
         self.window_title.set_title(title)
         self.window_title.set_subtitle(core.short_path(lst["folder"]) if lst.get("folder") and not search else "")
-        self.quick_box.set_visible(not search)
         self._render_launchers(None if search else lst.get("folder"))
         kind = None if search else lst.get("kind")
+        locked = kind == "wallet" and self._wallet_locked()
+        self.quick_box.set_visible(not search and not locked)
         self.flow_toggle.set_visible(lst.get("kind") == "wallet")
         self._sync_placeholder()
 
@@ -1197,8 +1232,19 @@ class MainWindow(Adw.ApplicationWindow):
         if lst.get("kind") != "wallet":
             menu.append("Show Completed", "win.show-completed")
             menu.append("Clear Completed…", "win.clear-completed")
+        else:
+            lk = Gio.Menu()
+            if self.store.wallet_has_password():
+                if not locked:
+                    lk.append("Lock Wallet", "win.wallet-lock")
+                lk.append("Change Password…", "win.wallet-password")
+                lk.append("Remove Password…", "win.wallet-password-remove")
+            else:
+                lk.append("Lock with a Password…", "win.wallet-password")
+            menu.append_section(None, lk)
         if lst.get("kind") == "shopping":
             pk = Gio.Menu()
+            pk.append("Fetch All Orders", "win.orders-fetch")
             pk.append("Track a Package…", "win.package-add")
             pk.append("Check Packages Now", "win.packages-refresh")
             pk.append("Clear Delivered Packages", "win.packages-clear")
@@ -1213,7 +1259,18 @@ class MainWindow(Adw.ApplicationWindow):
                 self.items_box.remove(child)
             child = nxt
 
+        if locked:
+            if self.content_stack.get_visible_child_name() != "locked":
+                self.lock_entry.set_text("")
+                self.lock_entry.remove_css_class("error")
+                GLib.idle_add(lambda: self.lock_entry.grab_focus() and False)
+            self.content_stack.set_visible_child_name("locked")
+            return
         sections = self.store.sections(self.list_id, self.store.settings["show_completed"], search)
+        if search and self._wallet_locked():        # a locked Wallet's entries don't turn up in a search
+            hidden = {lst["id"] for lst in self.store.lists if lst.get("kind") == "wallet"}
+            sections = [(h, its) for h, its in
+                        ((h, [it for it in its if it["list_id"] not in hidden]) for h, its in sections) if its]
         if kind == "shopping":
             self.content_stack.set_visible_child_name("items")
             self._render_packages()
@@ -1698,6 +1755,19 @@ class MainWindow(Adw.ApplicationWindow):
     def _render_packages(self):
         head = Gtk.Box(spacing=6, css_classes=["section-heading"])
         head.append(Gtk.Label(label="Packages", xalign=0, hexpand=True, css_classes=["heading"]))
+        fetch = Gtk.Box(spacing=6)
+        if self.orders_busy:
+            fetch.append(Adw.Spinner())
+            fetch.append(Gtk.Label(label="Fetching…"))
+        else:
+            fetch.append(Gtk.Image(icon_name="emblem-synchronizing-symbolic"))
+            fetch.append(Gtk.Label(label="Fetch All"))
+        when = self.store.settings.get("orders_fetched")
+        head.append(Gtk.Button(child=fetch, css_classes=["flat"], valign=Gtk.Align.CENTER,
+                               sensitive=not self.orders_busy, action_name="win.orders-fetch",
+                               tooltip_text="Read the orders still on their way from Walmart, AliExpress and "
+                                            "Amazon (signed in with Google Chrome)"
+                                            + (f"\nLast fetched {ago(when)}" if when else "")))
         live = [p for p in self.store.packages if p["carrier"] in track.LIVE and not self.store.package_done(p)]
         if live:
             if self.pkg_busy:
@@ -1713,8 +1783,9 @@ class MainWindow(Adw.ApplicationWindow):
         self.items_box.append(head)
         if not self.store.packages:
             self.items_box.append(Gtk.Label(
-                label="Paste a tracking number above, or press +. OnTrac, UPS, USPS, FedEx, DHL and Amazon "
-                      "are recognised.", xalign=0, wrap=True, css_classes=["dim-label", "pkg-hint"]))
+                label="Press Fetch All to bring in your Walmart, AliExpress and Amazon orders that are on "
+                      "their way, or paste a tracking number above.", xalign=0, wrap=True,
+                css_classes=["dim-label", "pkg-hint"]))
             return
         lb = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
         lb.connect("row-activated", lambda _lb, row: self.open_package(row.package_id))
@@ -1735,8 +1806,12 @@ class MainWindow(Adw.ApplicationWindow):
         title = Gtk.Box(spacing=8)
         title.append(Gtk.Label(label=p["name"] or p["number"], xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE,
                                css_classes=["item-title"]))
-        title.append(Gtk.Label(label=track.carrier_name(p["carrier"]), valign=Gtk.Align.CENTER,
-                               css_classes=["carrier", f"carrier-{p['carrier']}"]))
+        if p.get("store"):
+            title.append(Gtk.Label(label=core.STORE_NAMES.get(p["store"], p["store"]), valign=Gtk.Align.CENTER,
+                                   css_classes=["carrier", f"store-{p['store']}"]))
+        if not p.get("store") or (p["number"] and p["carrier"] != "other"):
+            title.append(Gtk.Label(label=track.carrier_name(p["carrier"]), valign=Gtk.Align.CENTER,
+                                   css_classes=["carrier", f"carrier-{p['carrier']}"]))
         text.append(title)
         status, cls = package_summary(p)
         if p["id"] in self.pkg_busy:
@@ -1745,7 +1820,7 @@ class MainWindow(Adw.ApplicationWindow):
                               css_classes=["pkg-status", cls]))
         box.append(text)
         web = Gtk.Button(icon_name="adw-external-link-symbolic", css_classes=["flat", "circular"], valign=Gtk.Align.CENTER,
-                         tooltip_text=f"Open on {track.carrier_name(p['carrier'])}'s Website")
+                         tooltip_text=f"Open on {package_site(p)[1]}'s Website")
         web.set_action_name("win.package-web")
         web.set_action_target_value(GLib.Variant("s", p["id"]))
         box.append(web)
@@ -1760,7 +1835,7 @@ class MainWindow(Adw.ApplicationWindow):
         pid = row.package_id
         menu = Gio.Menu()
         menu.append("Details…", f"win.package-open::{pid}")
-        menu.append("Open Carrier Website", f"win.package-web::{pid}")
+        menu.append(f"Open on {package_site(self.store.get_package(pid))[1]}", f"win.package-web::{pid}")
         d = Gio.Menu()
         d.append("Stop Tracking", f"win.package-delete::{pid}")
         menu.append_section(None, d)
@@ -1832,13 +1907,48 @@ class MainWindow(Adw.ApplicationWindow):
     def open_package_site(self, pid):
         p = self.store.get_package(pid)
         if p:
-            Gtk.UriLauncher.new(track.tracking_url(p["carrier"], p["number"])).launch(self, None, None)
+            url = package_site(p)[0]
+            if url:
+                Gtk.UriLauncher.new(url).launch(self, None, None)
 
     def delete_package(self, pid):
         p = self.store.get_package(pid)
         saved = self.store.delete_package(pid)
         if saved:
             self.toast(f"Stopped tracking {p['name'] or p['number']}", lambda: self.store.restore_package(saved))
+
+    def fetch_orders(self):
+        """Fetch All: read the undelivered orders of every store and bring the packages in line."""
+        if self.orders_busy:
+            return
+        self.orders_busy = True
+        if not orders.runtime_ready():
+            self.toast("Setting up order fetching. This happens once and takes about a minute…")
+        in_background(orders.run, self._orders_fetched)
+        self._refresh_if_shopping()
+
+    def _orders_fetched(self, res):
+        self.orders_busy = False
+        if isinstance(res, Exception) or res.get("error"):
+            self.toast(str(res if isinstance(res, Exception) else res["error"]) or "Couldn't fetch orders")
+            self._refresh_if_shopping()
+            return
+        out = self.store.sync_orders(res)
+        live = [p["id"] for p in out["added"] + out["updated"] if p["carrier"] in track.LIVE]
+        if live:
+            self.refresh_packages(ids=live)
+        on_way = len({p["id"] for p in out["added"] + out["updated"]})
+        bits = [f"{plural(on_way, 'order')} on the way" if on_way else "Nothing on its way"]
+        if out["added"]:
+            bits.append(f"{len(out['added'])} new")
+        if out["removed"]:
+            bits.append(f"{plural(len(out['removed']), 'delivered order')} removed")
+        msg = " · ".join(bits)
+        if out["errors"]:
+            msg += ". " + "; ".join(out["errors"].values())
+        removed = out["removed"]
+        self.toast(msg, (lambda: self.store.restore_packages(list(enumerate(removed)))) if removed else None)
+        self._refresh_if_shopping()
 
     def clear_done_packages(self):
         removed = self.store.clear_done_packages()
@@ -1894,6 +2004,91 @@ class MainWindow(Adw.ApplicationWindow):
         d.connect("response", done)
         d.present(self)
         number.grab_focus()
+
+    # -- wallet lock
+
+    def _wallet_locked(self):
+        return self.store.wallet_has_password() and not self.wallet_open
+
+    def _build_lock_page(self):
+        self.lock_entry = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Password", hexpand=True,
+                                            activates_default=False)
+        self.lock_entry.connect("activate", lambda *_: self.unlock_wallet())
+        self.lock_entry.connect("changed", lambda e: e.remove_css_class("error"))
+        go = Gtk.Button(label="Unlock", css_classes=["suggested-action"])
+        go.connect("clicked", lambda *_: self.unlock_wallet())
+        row = Gtk.Box(spacing=8)
+        row.append(self.lock_entry)
+        row.append(go)
+        return Adw.StatusPage(icon_name="system-lock-screen-symbolic", title="Wallet Is Locked", vexpand=True,
+                              description="Type the password to see your income and spending.",
+                              child=Adw.Clamp(maximum_size=320, child=row))
+
+    def unlock_wallet(self):
+        if self.store.check_wallet_password(self.lock_entry.get_text()):
+            self.wallet_open = True
+            self.lock_entry.set_text("")
+            self.refresh(scroll_top=True)
+            self.quick_entry.grab_focus()
+        else:
+            self.lock_entry.add_css_class("error")
+            self.lock_entry.select_region(0, -1)
+            self.lock_entry.grab_focus()
+
+    def lock_wallet(self):
+        self.wallet_open = False
+        if self.search_bar.get_search_mode():
+            self.search_bar.set_search_mode(False)
+        self.refresh()
+
+    def wallet_password_dialog(self, remove=False):
+        """Set, change or (remove=True) take off the Wallet's password.  Changing or removing it asks for
+        the current one first."""
+        has = self.store.wallet_has_password()
+        if remove and not has:
+            return
+        d = Adw.AlertDialog(heading="Remove the Password?" if remove else "Change Password" if has
+                            else "Lock the Wallet",
+                            body="The Wallet will open without asking." if remove else
+                            "The Wallet will ask for this password each time you open it. "
+                            "There's no way to get it back if you forget it.")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        current = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Current password", activates_default=True)
+        new = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="New password", activates_default=True)
+        again = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="New password again", activates_default=True)
+        fields = ([current] if has else []) + ([] if remove else [new, again])
+        for w in fields:
+            box.append(w)
+        d.set_extra_child(box)
+        d.add_response("cancel", "Cancel")
+        d.add_response("ok", "Remove" if remove else "Set Password")
+        d.set_response_appearance("ok", Adw.ResponseAppearance.DESTRUCTIVE if remove
+                                  else Adw.ResponseAppearance.SUGGESTED)
+        d.set_default_response("ok")
+        d.set_close_response("cancel")
+
+        def sync(*_):
+            ok = (not has or current.get_text()) and (remove or (new.get_text() and new.get_text() == again.get_text()))
+            d.set_response_enabled("ok", bool(ok))
+        for w in fields:
+            w.connect("changed", sync)
+        sync()
+
+        def done(_d, resp):
+            if resp != "ok":
+                return
+            if has and not self.store.check_wallet_password(current.get_text()):
+                self.toast("That isn't the current password")
+                return
+            self.store.set_wallet_password(None if remove else new.get_text())
+            if not has:
+                self.wallet_open = True             # you just typed it; it locks when you leave the Wallet
+            self.toast("Password removed" if remove else "Password changed" if has else
+                       "Password set. The Wallet locks when you leave it")
+            self.refresh()
+        d.connect("response", done)
+        d.present(self)
+        fields[0].grab_focus()
 
     # -- list operations
 
@@ -2054,10 +2249,18 @@ class PackageDialog(Adw.Dialog):
             again.connect("clicked", lambda *_: (self.close(), self.win.refresh_packages(ids=[self.pid], manual=True)))
             srow.add_suffix(again)
         web = Gtk.Button(icon_name="adw-external-link-symbolic", css_classes=["flat"], valign=Gtk.Align.CENTER,
-                         tooltip_text=f"Open on {track.carrier_name(p['carrier'])}'s Website")
+                         tooltip_text=f"Open on {package_site(p)[1]}'s Website")
         web.connect("clicked", lambda *_: self.win.open_package_site(self.pid))
         srow.add_suffix(web)
         gs.add(srow)
+        if p.get("store") and p.get("url"):
+            orow = Adw.ActionRow(title=f"{core.STORE_NAMES.get(p['store'], p['store'])} order {p.get('order') or ''}",
+                                 subtitle=f"Fetched {ago(p['fetched'])}" if p.get("fetched") else "")
+            ob = Gtk.Button(icon_name="adw-external-link-symbolic", css_classes=["flat"], valign=Gtk.Align.CENTER,
+                            tooltip_text="Open the Order")
+            ob.connect("clicked", lambda *_: Gtk.UriLauncher.new(p["url"]).launch(self.win, None, None))
+            orow.add_suffix(ob)
+            gs.add(orow)
         if p["carrier"] not in track.LIVE:
             received = Adw.SwitchRow(title="Received", active=bool(p.get("received")))
             received.connect("notify::active", lambda r, _p: self.store.update_package(self.pid, received=r.get_active()))
