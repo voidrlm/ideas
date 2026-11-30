@@ -28,6 +28,7 @@ COLOR_NAMES = [c[0] for c in COLORS]
 DEFAULT_SETTINGS = {
     "show_completed": False,
     "agent": "claude",        # the agent picked in the header: opened there, and the one to-dos show a button for
+    "modules_off": [],        # built-in list kinds turned off in Preferences: hidden, but their data is kept
 }
 
 ITEM_DEFAULTS = {
@@ -316,6 +317,30 @@ class Store:
         lst = self.get_list(list_id)
         return lst.get("kind") if lst else None
 
+    # -- modules (the built-in lists, which can be turned off)
+
+    def module_on(self, kind):
+        return kind not in self.settings.get("modules_off", ())
+
+    def set_module(self, kind, on):
+        """Show or hide a built-in list.  Hiding keeps everything in it for when it's turned back on."""
+        off = [k for k in self.settings.get("modules_off", ()) if k != kind] + ([] if on else [kind])
+        if off == list(self.settings.get("modules_off", ())):
+            return
+        self.settings["modules_off"] = off
+        if not self.shown_lists:                # never leave the sidebar empty
+            self.lists.insert(0, {"id": new_id(), "name": "Ideas", "color": "blue", "folder": None, "kind": None})
+        self.changed()
+
+    @property
+    def shown_lists(self):
+        """The lists in the sidebar: every list but the built-in ones whose module is off."""
+        return [lst for lst in self.lists if not lst.get("kind") or self.module_on(lst["kind"])]
+
+    def list_shown(self, list_id):
+        lst = self.get_list(list_id)
+        return bool(lst) and (not lst.get("kind") or self.module_on(lst["kind"]))
+
     def _ensure_builtin_lists(self):
         """Every built-in list exists (a list already called that becomes it).  True if one was added."""
         added = False
@@ -392,7 +417,7 @@ class Store:
 
     def add_item(self, title, list_id=None, **fields):
         item = dict(ITEM_DEFAULTS, id=new_id(), title=title, created=now_str(),
-                    list_id=list_id or self.lists[0]["id"])
+                    list_id=list_id or self.shown_lists[0]["id"])
         item.update(fields)
         item["images"] = list(item["images"] or ())
         self.items.append(item)
@@ -503,7 +528,7 @@ class Store:
     def delete_list(self, list_id):
         """Returns (index, list, removed_items) for restore_list()."""
         lst = self.get_list(list_id)
-        if not lst or lst.get("kind") or len(self.lists) <= 1:
+        if not lst or lst.get("kind") or len(self.shown_lists) <= 1:
             return None
         index = self.lists.index(lst)
         removed = [(i, it) for i, it in enumerate(self.items) if it["list_id"] == list_id]
@@ -522,14 +547,20 @@ class Store:
         self.changed()
 
     def move_list(self, list_id, delta):
+        """Move a list up or down past the lists you can see (hidden ones don't take a step)."""
+        shown = self.shown_lists
         lst = self.get_list(list_id)
-        if not lst:
+        if lst not in shown:
             return
-        i = self.lists.index(lst)
-        j = max(0, min(len(self.lists) - 1, i + delta))
-        if i != j:
-            self.lists.insert(j, self.lists.pop(i))
-            self.changed()
+        i = shown.index(lst)
+        j = max(0, min(len(shown) - 1, i + delta))
+        if i == j:
+            return
+        target = shown[j]
+        self.lists.remove(lst)
+        k = self.lists.index(target)
+        self.lists.insert(k + 1 if j > i else k, lst)
+        self.changed()
 
     def set_setting(self, key, value):
         if self.settings.get(key) != value:
@@ -553,7 +584,9 @@ class Store:
 
         q = search.strip().lower()
         if q:
-            hits = [it for it in self.items if q in it["title"].lower() or q in it["notes"].lower()]
+            shown = {lst["id"] for lst in self.shown_lists}
+            hits = [it for it in self.items if it["list_id"] in shown
+                    and (q in it["title"].lower() or q in it["notes"].lower())]
             open_ = [it for it in hits if not it["done"]]
             closed = sorted((it for it in hits if it["done"]), key=done_key, reverse=True)
             return [(None, open_ + closed)] if hits else []

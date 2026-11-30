@@ -571,6 +571,13 @@ def in_background(work, done):
 # ===================================================================== application
 
 
+# The built-in lists Preferences can turn off: (kind, title, what it does).
+MODULES = (
+    ("shopping", "Shopping", "A shopping list that tracks packages and fetches store orders"),
+    ("wallet", "Wallet", "Income and spending, with this month's balance"),
+)
+
+
 class IdeasApp(Adw.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
@@ -605,6 +612,7 @@ class IdeasApp(Adw.Application):
                 self.set_accels_for_action(f"app.{name}", accels)
 
         add("about", lambda *a: self._show_about())
+        add("preferences", lambda *a: self._show_preferences(), accels=["<Control>comma"])
         add("shortcuts", lambda *a: self._show_shortcuts(), accels=["<Control>question"])
         add("quit", lambda *a: self.quit(), accels=["<Control>q"])
         self.set_accels_for_action("window.close", ["<Control>w"])
@@ -676,7 +684,7 @@ class IdeasApp(Adw.Application):
     def quick_add(self, text, list_id, images=(), income=False):
         """Add a to-do typed in the add box (or --add); "!!" sets priority, "#List" picks the list."""
         s = self.store
-        p = core.parse_quick(text, [lst["name"] for lst in s.lists])
+        p = core.parse_quick(text, [lst["name"] for lst in s.shown_lists])
         title = p["title"]
         if not title and images:
             title = "Image" if len(images) == 1 else "Images"
@@ -698,13 +706,30 @@ class IdeasApp(Adw.Application):
         for title, items in (
             ("To-dos", [("New to-do", "<Control>n"), ("Search", "<Control>f"),
                         ("Show or hide completed", "<Control>h"), ("Paste an image", "<Control>v")]),
-            ("General", [("New list", "<Control><Shift>n"), ("Keyboard shortcuts", "<Control>question"),
+            ("General", [("New list", "<Control><Shift>n"), ("Preferences", "<Control>comma"),
+                         ("Keyboard shortcuts", "<Control>question"),
                          ("Close window", "<Control>w"), ("Quit", "<Control>q")]),
         ):
             sec = Adw.ShortcutsSection(title=title)
             for label, accel in items:
                 sec.add(Adw.ShortcutsItem.new(label, accel))
             d.add(sec)
+        d.present(self.window)
+
+    def _show_preferences(self):
+        """Turn the built-in lists on or off.  Turning one off only hides it: what's in it is kept."""
+        self.activate()
+        d = Adw.PreferencesDialog(title="Preferences", search_enabled=False, content_width=460)
+        page = Adw.PreferencesPage()
+        g = Adw.PreferencesGroup(title="Modules",
+                                 description="Turn off what you don't use. Nothing in it is deleted, and it "
+                                             "comes back as it was when you turn it on again.")
+        for kind, title, subtitle in MODULES:
+            row = Adw.SwitchRow(title=title, subtitle=subtitle, active=self.store.module_on(kind))
+            row.connect("notify::active", lambda r, _p, k=kind: self.store.set_module(k, r.get_active()))
+            g.add(row)
+        page.add(g)
+        d.add(page)
         d.present(self.window)
 
     def _show_about(self):
@@ -730,7 +755,8 @@ class MainWindow(Adw.ApplicationWindow):
         self.set_size_request(360, 400)
         self.app = app
         self.store = app.store
-        self.list_id = st.get("last_list") if self.store.get_list(st.get("last_list")) else self.store.lists[0]["id"]
+        self.list_id = st.get("last_list") if self.store.list_shown(st.get("last_list")) \
+            else self.store.shown_lists[0]["id"]
         self._building = False
         self.pending_images = []
         self.git_state = {}             # list id -> every repository under its folder (with what is uncommitted or unpushed)
@@ -877,6 +903,7 @@ class MainWindow(Adw.ApplicationWindow):
         menu = Gio.Menu()
         menu.append("New List", "win.new-list")
         sec = Gio.Menu()
+        sec.append("Preferences", "app.preferences")
         sec.append("Keyboard Shortcuts", "app.shortcuts")
         sec.append("About Ideas", "app.about")
         menu.append_section(None, sec)
@@ -908,7 +935,7 @@ class MainWindow(Adw.ApplicationWindow):
         self._building = True
         self.sidebar_list.remove_all()
         selected = None
-        for lst in self.store.lists:
+        for lst in self.store.shown_lists:
             row = Gtk.ListBoxRow()
             row.list_id = lst["id"]
             # Fixed columns so every row lines up: [dot or icon] name [folder] [push] [count].
@@ -963,8 +990,9 @@ class MainWindow(Adw.ApplicationWindow):
             self.sidebar_list.append(row)
             if lst["id"] == self.list_id:
                 selected = row
-        if selected is None:
-            self.list_id = self.store.lists[0]["id"]
+        if selected is None:                    # its list was deleted or its module turned off
+            self.list_id = self.store.shown_lists[0]["id"]
+            self.wallet_open = False
             selected = self.sidebar_list.get_row_at_index(0)
         self.sidebar_list.select_row(selected)
         self._building = False
@@ -1526,7 +1554,7 @@ class MainWindow(Adw.ApplicationWindow):
         if self._git_checking:
             self._git_again = True
             return
-        folders = {lst["id"]: lst["folder"] for lst in self.store.lists if lst.get("folder")}
+        folders = {lst["id"]: lst["folder"] for lst in self.store.shown_lists if lst.get("folder")}
         if not folders:
             if self.git_state:
                 self.git_state = {}
@@ -1848,6 +1876,8 @@ class MainWindow(Adw.ApplicationWindow):
 
     def refresh_packages(self, ids=None, manual=False, stale_minutes=0):
         """Read the status of packages whose carrier publishes it (all not yet delivered, or just ids)."""
+        if not self.store.module_on("shopping"):
+            return False
         now = dt.datetime.now()
 
         def due(p):
@@ -2171,7 +2201,7 @@ class MainWindow(Adw.ApplicationWindow):
         if lst.get("kind"):
             self.toast(f"{lst['name']} is built in and can't be deleted")
             return
-        if len(self.store.lists) <= 1:
+        if len(self.store.shown_lists) <= 1:
             self.toast("You need at least one list")
             return
         n = sum(1 for it in self.store.items if it["list_id"] == list_id)
@@ -2324,9 +2354,12 @@ class ItemDialog(Adw.Dialog):
         self.amount_row.set_visible(self.is_expense)
         self.amount_row.connect("entry-activated", lambda *_: self.close())
         g.add(self.amount_row)
-        self.list_row = Adw.ComboRow(title="List", model=Gtk.StringList.new([lst["name"] for lst in self.store.lists]),
+        # The lists in the sidebar, and the to-do's own list even if its module is off.
+        self.list_choices = [lst for lst in self.store.lists
+                      if self.store.list_shown(lst["id"]) or lst["id"] == item["list_id"]]
+        self.list_row = Adw.ComboRow(title="List", model=Gtk.StringList.new([lst["name"] for lst in self.list_choices]),
                                      visible=not self.is_expense)
-        ids = [lst["id"] for lst in self.store.lists]
+        ids = [lst["id"] for lst in self.list_choices]
         self.list_row.set_selected(ids.index(item["list_id"]) if item["list_id"] in ids else 0)
         g.add(self.list_row)
         self.priority_row = Adw.ComboRow(title="Priority", model=Gtk.StringList.new(core.PRIORITIES),
@@ -2425,7 +2458,7 @@ class ItemDialog(Adw.Dialog):
     # -- Claude Code
 
     def _selected_list(self):
-        return self.store.lists[min(self.list_row.get_selected(), len(self.store.lists) - 1)]
+        return self.list_choices[min(self.list_row.get_selected(), len(self.list_choices) - 1)]
 
     def _sync_claude(self):
         lst = self._selected_list()

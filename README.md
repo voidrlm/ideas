@@ -120,8 +120,10 @@ commit is kept and the button pushes it next time.
 
 ## Shopping and packages
 
-Shopping and Wallet are always there; they can't be deleted or renamed (an existing list called
-Shopping or Wallet becomes the built-in one).
+Shopping and Wallet are built in; they can't be deleted or renamed (an existing list called
+Shopping or Wallet becomes the built-in one). If you don't use one, turn it off under
+**Preferences → Modules** (<kbd>Ctrl</kbd>+<kbd>,</kbd>): it leaves the sidebar and search, and
+everything in it is kept for when you turn it back on.
 
 In **Shopping**, paste a tracking number into the add box, or press **+** next to **Packages**. The
 carrier is worked out from the number, and you can change it.
