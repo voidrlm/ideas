@@ -85,6 +85,10 @@ def build_css():
     .pkg-hint { margin: 2px 6px 4px 6px; }
     .expense-amount { font-feature-settings: "tnum"; font-weight: 700; }
     .month-total { font-feature-settings: "tnum"; }
+    .wallet-in { color: var(--success-color); }
+    .wallet-summary { padding: 12px 4px; margin-bottom: 4px; }
+    .wallet-figure { font-feature-settings: "tnum"; font-size: 1.35em; font-weight: 800; }
+    .flow-toggle button { padding-left: 12px; padding-right: 12px; }
     """
     for key, info in track.CARRIERS.items():
         c = info["color"]
@@ -448,6 +452,16 @@ def money(amount):
         return f"${amount:,.2f}"
 
 
+def signed_money(amount, income):
+    """Income as "+$500.00", spending as "−$12.50"."""
+    return ("+" if income else "−") + money(abs(amount or 0))
+
+
+def net_money(income, spent):
+    net = income - spent
+    return ("+" if net > 0 else "−" if net < 0 else "") + money(abs(net))
+
+
 def month_label(month):
     """"2026-11" -> "This Month" / "November" / "November 2025"."""
     today = dt.date.today()
@@ -639,7 +653,7 @@ class IdeasApp(Adw.Application):
         if self.window is win:
             self.window = None
 
-    def quick_add(self, text, list_id, images=()):
+    def quick_add(self, text, list_id, images=(), income=False):
         """Add a to-do typed in the add box (or --add); "!!" sets priority, "#List" picks the list."""
         s = self.store
         p = core.parse_quick(text, [lst["name"] for lst in s.lists])
@@ -648,11 +662,13 @@ class IdeasApp(Adw.Application):
             title = "Image" if len(images) == 1 else "Images"
         if p["list_name"]:
             list_id = s.list_by_name(p["list_name"])["id"]
-        if s.list_kind(list_id) == "expenses":
-            title, amount = core.parse_expense(title)
+        if s.list_kind(list_id) == "wallet":
+            title, amount, sign = core.parse_money(title)
             if amount is None:
                 return None
-            return s.add_item(title[:1].upper() + title[1:], list_id, amount=amount, images=list(images),
+            income = income if sign is None else sign
+            title = title[:1].upper() + title[1:] or ("Income" if income else "Spent")
+            return s.add_item(title, list_id, amount=amount, income=income, images=list(images),
                               spent_on=dt.date.today().isoformat())
         return s.add_item(title, list_id, priority=p["priority"], images=list(images))
 
@@ -676,7 +692,7 @@ class IdeasApp(Adw.Application):
             application_name=APP_NAME, application_icon=APP_ID, version=VERSION, developer_name="Arjun",
             comments="Lists of ideas and to-dos with notes and images. Send a to-do to Claude Code, "
                      "Codex or OpenRouter, commit and push a list's project folder, track packages and "
-                     "keep a list of expenses.",
+                     "keep a wallet of income and spending.",
             website="https://github.com/voidrlm/ideas",
         ).present(self.window)
 
@@ -872,7 +888,7 @@ class MainWindow(Adw.ApplicationWindow):
             box = Gtk.Box(spacing=12, margin_top=4, margin_bottom=4)
             box.append(color_dot(lst["color"], 14))
             box.append(Gtk.Label(label=lst["name"], xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END))
-            kind_icon = {"shopping": "ideas-cart-symbolic", "expenses": "ideas-expense-symbolic"}.get(lst.get("kind"))
+            kind_icon = {"shopping": "ideas-cart-symbolic", "wallet": "ideas-wallet-symbolic"}.get(lst.get("kind"))
             if kind_icon:
                 box.append(Gtk.Image(icon_name=kind_icon, pixel_size=12, css_classes=["dim-label"]))
             if lst.get("folder"):
@@ -889,10 +905,11 @@ class MainWindow(Adw.ApplicationWindow):
                                   tooltip_text=self._git_summary(repos))
                 push.connect("clicked", lambda _b, lid=lst["id"]: self.push_list(lid))
                 box.append(push)
-            if lst.get("kind") == "expenses":
-                total = self.store.month_total(lst["id"])
-                box.append(Gtk.Label(label=money(total) if total else "", css_classes=["sidebar-count"],
-                                     tooltip_text="Spent this month"))
+            if lst.get("kind") == "wallet":
+                income, spent = self.store.month_totals(lst["id"])
+                box.append(Gtk.Label(label=net_money(income, spent) if income or spent else "",
+                                     css_classes=["sidebar-count"],
+                                     tooltip_text=f"This month: {money(income)} in, {money(spent)} spent"))
             else:
                 n = counts.get(lst["id"], 0)
                 box.append(Gtk.Label(label=str(n) if n else "", css_classes=["sidebar-count"]))
@@ -942,7 +959,7 @@ class MainWindow(Adw.ApplicationWindow):
         order.append("Move Up", f"win.move-list-up::{list_id}")
         order.append("Move Down", f"win.move-list-down::{list_id}")
         menu.append_section(None, order)
-        if lst and not lst.get("kind"):         # Shopping and Expenses are always there
+        if lst and not lst.get("kind"):         # Shopping and Wallet are always there
             danger = Gio.Menu()
             danger.append("Delete List…", f"win.delete-list::{list_id}")
             menu.append_section(None, danger)
@@ -982,7 +999,17 @@ class MainWindow(Adw.ApplicationWindow):
         self.quick_entry.connect("activate", self._on_quick_add)
         qbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=12, margin_bottom=6,
                        margin_start=12, margin_end=12)
-        qbox.append(self.quick_entry)
+        self.flow_toggle = Gtk.Box(css_classes=["linked", "flow-toggle"], visible=False)
+        self.spent_btn = Gtk.ToggleButton(label="Spent", active=True, tooltip_text="Add money you spent")
+        self.income_btn = Gtk.ToggleButton(label="Income", group=self.spent_btn,
+                                           tooltip_text="Add money that came in (or type + before the amount)")
+        for b in (self.spent_btn, self.income_btn):
+            self.flow_toggle.append(b)
+        self.income_btn.connect("toggled", lambda *_: self._sync_placeholder())
+        entry_row = Gtk.Box(spacing=8)
+        entry_row.append(self.flow_toggle)
+        entry_row.append(self.quick_entry)
+        qbox.append(entry_row)
         self.pending_box = Gtk.Box(spacing=8, margin_top=6, margin_start=6, visible=False)
         qbox.append(self.pending_box)
         self.quick_box = Adw.Clamp(maximum_size=720, child=qbox)
@@ -1020,9 +1047,10 @@ class MainWindow(Adw.ApplicationWindow):
             entry.set_text("")
             self.track_package(text)
             return
-        item = self.app.quick_add(text, self.list_id, self.pending_images)
+        item = self.app.quick_add(text, self.list_id, self.pending_images, income=self.income_btn.get_active())
         if item is None:
-            self.toast("Add the amount too, like “Lunch 12.50”")
+            self.toast("Add the amount too, like “Salary 2000”" if self.income_btn.get_active()
+                       else "Add the amount too, like “Lunch 12.50”")
             return
         self._clear_pending(discard=False)
         entry.set_text("")
@@ -1136,13 +1164,11 @@ class MainWindow(Adw.ApplicationWindow):
         self.quick_box.set_visible(not search)
         self._render_launchers(None if search else lst.get("folder"))
         kind = None if search else lst.get("kind")
-        self.quick_entry.set_placeholder_text({
-            "shopping": "Add something to buy, or paste a tracking number…",
-            "expenses": "Add an expense, like “Lunch 12.50”…",
-        }.get(lst.get("kind"), "Add an idea or to-do…  (paste an image with Ctrl+V)"))
+        self.flow_toggle.set_visible(lst.get("kind") == "wallet")
+        self._sync_placeholder()
 
         menu = Gio.Menu()
-        if lst.get("kind") != "expenses":
+        if lst.get("kind") != "wallet":
             menu.append("Show Completed", "win.show-completed")
             menu.append("Clear Completed…", "win.clear-completed")
         if lst.get("kind") == "shopping":
@@ -1175,10 +1201,11 @@ class MainWindow(Adw.ApplicationWindow):
                 self.empty.set_icon_name("system-search-symbolic")
                 self.empty.set_title("No Results")
                 self.empty.set_description("No to-dos match your search.")
-            elif kind == "expenses":
-                self.empty.set_icon_name("ideas-expense-symbolic")
-                self.empty.set_title("No Expenses Yet")
-                self.empty.set_description("Type what it was and how much, like “Lunch 12.50”, and press Enter.")
+            elif kind == "wallet":
+                self.empty.set_icon_name("ideas-wallet-symbolic")
+                self.empty.set_title("Your Wallet Is Empty")
+                self.empty.set_description("Add what you spent, like “Lunch 12.50”, or what came in, "
+                                           "like “Salary +2000”.")
             else:
                 done = sum(1 for it in self.store.items if it["list_id"] == self.list_id and it["done"])
                 self.empty.set_icon_name("checkbox-checked-symbolic")
@@ -1186,12 +1213,16 @@ class MainWindow(Adw.ApplicationWindow):
                 self.empty.set_description("Add one above, or paste a screenshot with Ctrl+V.")
             return
         self.content_stack.set_visible_child_name("items")
+        if kind == "wallet":
+            self.items_box.append(self._wallet_summary())
         for heading, items in sections:
-            if heading and kind == "expenses":
+            if heading and kind == "wallet":
+                income, spent = core.totals(items)
                 hb = Gtk.Box(spacing=8, css_classes=["section-heading"])
                 hb.append(Gtk.Label(label=month_label(heading), xalign=0, hexpand=True, css_classes=["heading"]))
-                hb.append(Gtk.Label(label=money(sum(it.get("amount") or 0 for it in items)),
-                                    css_classes=["heading", "month-total"]))
+                hb.append(Gtk.Label(label=net_money(income, spent),
+                                    tooltip_text=f"{money(income)} in, {money(spent)} spent",
+                                    css_classes=["heading", "month-total"] + (["wallet-in"] if income > spent else [])))
                 self.items_box.append(hb)
             elif heading:
                 self.items_box.append(Gtk.Label(label=heading, xalign=0, css_classes=["heading", "section-heading"]))
@@ -1203,7 +1234,7 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _item_row(self, it, show_list):
         lst = self.store.get_list(it["list_id"]) or {"name": "", "color": "blue"}
-        if lst.get("kind") == "expenses":
+        if lst.get("kind") == "wallet":
             return self._expense_row(it, lst, show_list)
         row = Gtk.ListBoxRow(css_classes=["item-row"])
         row.item_id = it["id"]
@@ -1282,6 +1313,29 @@ class MainWindow(Adw.ApplicationWindow):
         row.add_controller(lp)
         return row
 
+    def _sync_placeholder(self):
+        lst = self.store.get_list(self.list_id) or {}
+        if lst.get("kind") == "wallet":
+            text = ("Add income, like “Salary 2000”…" if self.income_btn.get_active()
+                    else "Add spending, like “Lunch 12.50”…")
+        elif lst.get("kind") == "shopping":
+            text = "Add something to buy, or paste a tracking number…"
+        else:
+            text = "Add an idea or to-do…  (paste an image with Ctrl+V)"
+        self.quick_entry.set_placeholder_text(text)
+
+    def _wallet_summary(self):
+        """This month's income, spending and what's left, above the Wallet's entries."""
+        income, spent = self.store.month_totals(self.list_id)
+        card = Gtk.Box(css_classes=["card", "wallet-summary"], homogeneous=True)
+        for label, value, cls in (("Income", money(income), ["wallet-in"]), ("Spent", money(spent), []),
+                                  ("Balance", net_money(income, spent), ["wallet-in"] if income > spent else [])):
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            col.append(Gtk.Label(label=value, css_classes=["wallet-figure"] + cls))
+            col.append(Gtk.Label(label=label + " this month", css_classes=["dim-label", "caption"]))
+            card.append(col)
+        return card
+
     def _expense_row(self, it, lst, show_list):
         row = Gtk.ListBoxRow(css_classes=["item-row"])
         row.item_id = it["id"]
@@ -1306,7 +1360,10 @@ class MainWindow(Adw.ApplicationWindow):
             tb = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER, tooltip_text=plural(len(it["images"]), "image"))
             tb.append(thumb_picture(self.store.image_path(it["images"][0]), 40))
             box.append(tb)
-        box.append(Gtk.Label(label=money(it.get("amount")), valign=Gtk.Align.CENTER, css_classes=["expense-amount"]))
+        income = bool(it.get("income"))
+        box.append(Gtk.Label(label=signed_money(it.get("amount"), income), valign=Gtk.Align.CENTER,
+                             tooltip_text="Income" if income else "Spent",
+                             css_classes=["expense-amount"] + (["wallet-in"] if income else [])))
         row.set_child(box)
         right = Gtk.GestureClick(button=3)
         right.connect("pressed", self._on_item_right_click, row)
@@ -2035,7 +2092,11 @@ class ItemDialog(Adw.Dialog):
         self.title_row = Adw.EntryRow(title="Title", text=item["title"])
         self.title_row.connect("entry-activated", lambda *_: self.close())
         g.add(self.title_row)
-        self.is_expense = self.store.list_kind(item["list_id"]) == "expenses"
+        self.is_expense = self.store.list_kind(item["list_id"]) == "wallet"
+        self.flow_row = Adw.ComboRow(title="Type", model=Gtk.StringList.new(["Spent", "Income"]),
+                                     visible=self.is_expense)
+        self.flow_row.set_selected(1 if item.get("income") else 0)
+        g.add(self.flow_row)
         self.amount_row = Adw.EntryRow(title="Amount", input_purpose=Gtk.InputPurpose.NUMBER,
                                        text=f"{item['amount']:.2f}" if item.get("amount") is not None else "")
         self.day_row = Adw.EntryRow(title="Date (YYYY-MM-DD)", text=core.expense_day(item))
@@ -2084,7 +2145,7 @@ class ItemDialog(Adw.Dialog):
         self.list_row.connect("notify::selected", lambda *_: self._sync_claude())
 
         gx = Adw.PreferencesGroup()
-        delete = Adw.ButtonRow(title="Delete Expense" if self.is_expense else "Delete To-do",
+        delete = Adw.ButtonRow(title="Delete Entry" if self.is_expense else "Delete To-do",
                                start_icon_name="user-trash-symbolic",
                                css_classes=["destructive-action"])
         delete.connect("activated", self._on_delete)
@@ -2183,9 +2244,12 @@ class ItemDialog(Adw.Dialog):
             "priority": self.priority_row.get_selected(),
         }
         if self.is_expense:
-            _t, amount = core.parse_expense(self.amount_row.get_text())
+            changes["income"] = self.flow_row.get_selected() == 1
+            _t, amount, sign = core.parse_money(self.amount_row.get_text())
             if amount is not None:
                 changes["amount"] = amount
+                if sign is not None:
+                    changes["income"] = sign
             try:
                 changes["spent_on"] = dt.date.fromisoformat(self.day_row.get_text().strip()).isoformat()
             except ValueError:

@@ -7,7 +7,7 @@ Exec=ideas
 Icon=io.github.voidrlm.Ideas
 Terminal=false
 Categories=Office;ProjectManagement;GTK;
-Keywords=idea;ideas;todo;to-do;task;tasks;checklist;list;notes;note;claude;shopping;package;tracking;expenses;
+Keywords=idea;ideas;todo;to-do;task;tasks;checklist;list;notes;note;claude;shopping;package;tracking;wallet;expenses;income;
 StartupNotify=true
 Actions=new-item;
 

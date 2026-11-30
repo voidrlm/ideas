@@ -40,14 +40,15 @@ ITEM_DEFAULTS = {
     "claude_run": None,       # id of the Claude Code session working on it; cleared when that finishes
     "agent": None,            # which coding agent it was last sent to ("claude", "codex", "openrouter")
     "images": (),             # file names in Store.images_dir (always replaced, never mutated)
-    "amount": None,           # Expenses: how much it cost
-    "spent_on": None,         # Expenses: the day it was spent (YYYY-MM-DD); the day it was added if unset
+    "amount": None,           # Wallet: how much (always positive)
+    "income": False,          # Wallet: money that came in rather than money spent
+    "spent_on": None,         # Wallet: the day it happened (YYYY-MM-DD); the day it was added if unset
 }
 
 # Lists every user has, which can't be deleted or renamed.  kind -> how a new one starts out.
 BUILTIN_LISTS = {
     "shopping": {"name": "Shopping", "color": "green"},
-    "expenses": {"name": "Expenses", "color": "orange"},
+    "wallet": {"name": "Wallet", "color": "orange"},
 }
 
 PACKAGE_DEFAULTS = {
@@ -107,21 +108,33 @@ def parse_quick(text, list_names=()):
     return r
 
 
-# ---------------------------------------------------------------- expenses
+# ---------------------------------------------------------------- wallet
 
 
-AMOUNT_RE = re.compile(r"(?<!\S)[$€£₹]?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?!\S)")
+AMOUNT_RE = re.compile(r"(?<!\S)([+-])?[$€£₹]?([+-])?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?!\S)")
 
 
-def parse_expense(text):
-    """"Lunch 12.50" / "$12 lunch" -> ("Lunch", 12.5).  The last number is the amount; None if there's none."""
+def parse_money(text):
+    """"Lunch 12.50" -> ("Lunch", 12.5, None); "Salary +2000" -> ("Salary", 2000.0, True).
+
+    The last number is the amount; None if there's none.  The third value is True for a "+" (income),
+    False for a "-" (spent) and None when no sign was typed.
+    """
     matches = list(AMOUNT_RE.finditer(text))
     if not matches:
-        return text.strip(), None
+        return text.strip(), None, None
     m = matches[-1]
-    amount = float(m.group(1).replace(",", "") + "." + (m.group(2) or "0"))
+    sign = m.group(1) or m.group(2)
+    amount = float(m.group(3).replace(",", "") + "." + (m.group(4) or "0"))
     title = re.sub(r"\s+", " ", text[:m.start()] + " " + text[m.end():]).strip()
-    return title or "Expense", amount
+    return title, amount, {"+": True, "-": False}.get(sign)
+
+
+def totals(items):
+    """(income, spent) of some Wallet entries."""
+    income = sum(it.get("amount") or 0 for it in items if it.get("income"))
+    spent = sum(it.get("amount") or 0 for it in items if not it.get("income"))
+    return income, spent
 
 
 def expense_day(item):
@@ -200,6 +213,9 @@ class Store:
         data = data or {}
         self.lists = [dict({"color": "blue", "folder": None, "kind": None}, **lst)
                       for lst in data.get("lists", []) if lst.get("id")]
+        for lst in self.lists:
+            if lst["kind"] == "expenses":       # the Expenses list became the Wallet
+                lst["kind"] = "wallet"
         self.items = [dict(ITEM_DEFAULTS, **it) for it in data.get("items", []) if it.get("id")]
         for it in self.items:
             it["images"] = list(it["images"] or ())
@@ -267,7 +283,11 @@ class Store:
         """Every built-in list exists (a list already called that becomes it).  True if one was added."""
         added = False
         for kind, spec in BUILTIN_LISTS.items():
-            if self.list_of_kind(kind):
+            have = self.list_of_kind(kind)
+            if have:
+                if have["name"] != spec["name"]:
+                    have["name"] = spec["name"]
+                    added = True
                 continue
             lst = next((x for x in self.lists if not x.get("kind")
                         and x["name"].strip().lower() == spec["name"].lower()), None)
@@ -483,9 +503,9 @@ class Store:
 
     def open_counts(self):
         per_list = {lst["id"]: 0 for lst in self.lists}
-        expenses = {lst["id"] for lst in self.lists if lst.get("kind") == "expenses"}
+        wallets = {lst["id"] for lst in self.lists if lst.get("kind") == "wallet"}
         for it in self.items:
-            if not it["done"] and it["list_id"] not in expenses:
+            if not it["done"] and it["list_id"] not in wallets:
                 per_list[it["list_id"]] = per_list.get(it["list_id"], 0) + 1
         return per_list
 
@@ -502,18 +522,18 @@ class Store:
             return [(None, open_ + closed)] if hits else []
 
         mine = [it for it in self.items if it["list_id"] == list_id]
-        if self.list_kind(list_id) == "expenses":
-            return [(month, its) for month, _total, its in self.expense_months(list_id)]
+        if self.list_kind(list_id) == "wallet":
+            return [(month, its) for month, its in self.wallet_months(list_id)]
         secs = [(None, [it for it in mine if not it["done"]])]
         done = [it for it in mine if it["done"]]
         if show_completed and done:
             secs.append(("Completed", sorted(done, key=done_key, reverse=True)))
         return [(h, its) for h, its in secs if its]
 
-    # -- expenses
+    # -- wallet
 
-    def expense_months(self, list_id):
-        """[("2026-11", total, [items newest first])] for an Expenses list, newest month first."""
+    def wallet_months(self, list_id):
+        """[("2026-11", [items newest first])] for the Wallet, newest month first."""
         months = {}
         for it in self.items:
             if it["list_id"] == list_id:
@@ -521,13 +541,14 @@ class Store:
         out = []
         for month in sorted(months, reverse=True):
             its = sorted(months[month], key=lambda it: (expense_day(it), it.get("created") or ""), reverse=True)
-            out.append((month, sum(it.get("amount") or 0 for it in its), its))
+            out.append((month, its))
         return out
 
-    def month_total(self, list_id, month=None):
+    def month_totals(self, list_id, month=None):
+        """(income, spent) in one month (this month by default)."""
         month = month or dt.date.today().isoformat()[:7]
-        return sum(it.get("amount") or 0 for it in self.items
-                   if it["list_id"] == list_id and expense_day(it)[:7] == month)
+        mine = [it for it in self.items if it["list_id"] == list_id and expense_day(it)[:7] == month]
+        return totals(mine)
 
     # -- packages
 
