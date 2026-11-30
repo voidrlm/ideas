@@ -56,21 +56,21 @@ def _cookie_file(profile_dir):
     return None
 
 
-def _store_cookies(cookie_file):
-    """How many cookies a profile holds for each store (read from a copy: Chrome locks its own)."""
+def _store_cookies(cookie_file, domains=COOKIE_DOMAINS):
+    """How many cookies a profile holds for each site (read from a copy: Chrome locks its own)."""
     with tempfile.TemporaryDirectory() as tmp:
         copy = os.path.join(tmp, "c.db")
         shutil.copyfile(cookie_file, copy)
         con = sqlite3.connect(copy)
         try:
             return {s: con.execute("select count(*) from cookies where host_key like ?", (d,)).fetchone()[0]
-                    for s, d in COOKIE_DOMAINS.items()}
+                    for s, d in domains.items()}
         finally:
             con.close()
 
 
-def pick_profile():
-    """(browser dir, profile dir) of the Chrome profile signed in to the most of the three stores."""
+def pick_profile(domains=COOKIE_DOMAINS, missing="No Chrome profile found. Sign in to the stores in Google Chrome first."):
+    """(browser dir, profile dir) of the Chrome profile signed in to the most of the sites in domains."""
     best, best_score = None, -1
     for root in CHROME_DIRS:
         root = os.path.expanduser(root)
@@ -81,23 +81,23 @@ def pick_profile():
             if not cf:
                 continue
             try:
-                counts = _store_cookies(cf)
+                counts = _store_cookies(cf, domains)
             except (OSError, sqlite3.Error):
                 continue
             score = sum(1 for n in counts.values() if n > 3) * 1000 + sum(counts.values())
             if score > best_score:
                 best, best_score = (root, prof), score
     if not best:
-        raise Problem("No Chrome profile found. Sign in to the stores in Google Chrome first.")
+        raise Problem(missing)
     return best
 
 
-def prepare_profile(root, prof):
+def prepare_profile(root, prof, profile=PROFILE):
     """Our own profile with a fresh copy of the chosen profile's cookies."""
-    dest = os.path.join(PROFILE, "Default")
+    dest = os.path.join(profile, "Default")
     os.makedirs(dest, exist_ok=True)
-    os.chmod(PROFILE, 0o700)
-    shutil.copyfile(os.path.join(root, "Local State"), os.path.join(PROFILE, "Local State"))
+    os.chmod(profile, 0o700)
+    shutil.copyfile(os.path.join(root, "Local State"), os.path.join(profile, "Local State"))
     src = _cookie_file(prof)
     rel = os.path.relpath(src, prof)
     for old in ("Cookies", "Cookies-journal", "Network/Cookies", "Network/Cookies-journal"):
@@ -131,17 +131,18 @@ def free_port():
         return s.getsockname()[1]
 
 
-def start_chrome(binary, show=False):
+def start_chrome(binary, show=False, profile=PROFILE, extra=()):
     version = subprocess.run([binary, "--version"], capture_output=True, text=True).stdout
     m = re.search(r"(\d+)\.", version)
     major = m.group(1) if m else "140"
     port = free_port()
-    args = [binary, f"--user-data-dir={PROFILE}", "--profile-directory=Default",
+    args = [binary, f"--user-data-dir={profile}", "--profile-directory=Default",
             f"--remote-debugging-port={port}", "--remote-debugging-address=127.0.0.1",
             "--no-first-run", "--no-default-browser-check", "--disable-sync", "--mute-audio",
             # an ordinary browser's name: stores turn away one that says "HeadlessChrome"
             f"--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
             f"Chrome/{major}.0.0.0 Safari/537.36"]
+    args += list(extra)
     if not show:
         args += ["--headless=new", "--window-size=1366,900"]
     proc = subprocess.Popen(args + ["about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -155,6 +156,71 @@ def start_chrome(binary, show=False):
             time.sleep(0.25)
     proc.kill()
     raise Problem("Chrome didn't start.")
+
+
+# --------------------------------------------------------------------------- Microsoft's sign-in
+
+MS_SIGNIN_HOSTS = {"login.microsoftonline.com", "login.live.com", "login.microsoft.com"}
+
+
+class NeedAccount(Problem):
+    """Chrome is signed in to more than one Microsoft account, and which to use isn't known yet."""
+
+    def __init__(self, accounts):
+        super().__init__("Chrome is signed in to more than one Microsoft account. Pick the one to use")
+        self.accounts = accounts
+
+
+# What Microsoft's sign-in page is showing: the account picker (its accounts), "Stay signed in?",
+# or a password box.
+MS_PAGE_JS = r"""() => {
+  const re = /[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+  const text = document.body ? document.body.innerText : '';
+  const accounts = [];
+  for (const el of document.querySelectorAll('[data-test-id], [data-testid], #tilesHolder [role="button"], [role="listitem"]')) {
+    if (el.closest('#otherTile, [data-test-id="otherTile"]')) continue;
+    const m = re.exec((el.getAttribute('data-test-id') || '') + ' ' + (el.getAttribute('data-testid') || '') + ' ' + (el.innerText || ''));
+    if (m && !accounts.includes(m[0].toLowerCase())) accounts.push(m[0].toLowerCase());
+  }
+  const picker = !!document.querySelector('#tilesHolder, #otherTile, [data-test-id="otherTile"]') || /pick an account/i.test(text);
+  const stay = /stay signed in\?/i.test(text) && !!document.querySelector('#idSIButton9, input[type=submit], button[type=submit]');
+  return {picker, accounts: picker ? accounts : [], stay,
+          password: !!document.querySelector('input[type=password]:not([aria-hidden=true])')};
+}"""
+
+MS_PICK_JS = r"""(email) => {
+  for (const el of document.querySelectorAll('[data-test-id], [data-testid], #tilesHolder [role="button"], [role="listitem"]')) {
+    const said = ((el.getAttribute('data-test-id') || '') + ' ' + (el.getAttribute('data-testid') || '') + ' ' + (el.innerText || '')).toLowerCase();
+    if (said.includes(email)) { el.click(); return true; }
+  }
+  return false;
+}"""
+
+MS_STAY_JS = r"""() => { const b = document.querySelector('#idSIButton9, input[type=submit], button[type=submit]'); if (b) b.click(); return !!b; }"""
+
+
+async def microsoft_step(page, account=None):
+    """On Microsoft's sign-in page: pick the account (`account`, or the only one there is), or say yes
+    to "Stay signed in?".  True if it did something.  Raises NeedAccount when there's a choice to make,
+    and Problem when the account needs its password typed.
+    """
+    try:
+        info = await page.evaluate(MS_PAGE_JS)
+    except Exception:                   # noqa: BLE001 — the page is navigating
+        return False
+    if info.get("stay"):
+        return bool(await page.evaluate(MS_STAY_JS))
+    accounts = info.get("accounts") or []
+    if info.get("picker") and accounts:
+        account = (account or "").strip().lower()
+        choice = account if account in accounts else (accounts[0] if len(accounts) == 1 else None)
+        if not choice:
+            raise NeedAccount(accounts)
+        return bool(await page.evaluate(MS_PICK_JS, choice))
+    if info.get("password"):
+        raise Problem(f"Microsoft wants the password{' for ' + account if account else ''}. "
+                      "Sign in to it in Chrome, then try again")
+    return False
 
 
 # --------------------------------------------------------------------------- dates
@@ -505,14 +571,47 @@ def ensure_runtime():
     return runtime_python()
 
 
+CHILDREN = set()        # fetchers running right now (in the app), each in a process group of its own
+
+
+def run_child(args, timeout, failed):
+    """Run a fetcher script and return the JSON object it prints.
+
+    It runs in a process group of its own, with the Chrome it starts, so stop_children() (when Ideas
+    quits) ends both: nothing is left running once Ideas is closed.
+    """
+    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    CHILDREN.add(p)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _stop(p)
+        p.communicate()
+        raise Problem(f"{failed}: it took too long")
+    finally:
+        CHILDREN.discard(p)
+    try:
+        return json.loads(out.strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        raise Problem((err.strip().splitlines() or [failed])[-1][:300])
+
+
+def _stop(p):
+    try:
+        os.killpg(p.pid, 15)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def stop_children():
+    """End every fetcher still running, and its Chrome (called when Ideas quits)."""
+    for p in list(CHILDREN):
+        _stop(p)
+
+
 def run(timeout=300):
     """Called by the app: fetch every store in the runtime's Python and return the parsed result."""
-    py = ensure_runtime()
-    r = subprocess.run([py, "-I", os.path.abspath(__file__)], capture_output=True, text=True, timeout=timeout)
-    try:
-        return json.loads(r.stdout.strip().splitlines()[-1])
-    except (IndexError, ValueError):
-        raise Problem((r.stderr.strip().splitlines() or ["Fetching orders failed"])[-1][:300])
+    return run_child([ensure_runtime(), "-I", os.path.abspath(__file__)], timeout, "Fetching orders failed")
 
 
 def main():

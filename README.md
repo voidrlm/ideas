@@ -68,8 +68,10 @@ cd ideas && ./install.sh
 - **Commit and push.** A list whose folder holds a git repository (the folder itself or any subfolder) shows a push button, highlighted when there is work to push. It commits with a generated message and pushes, even across several repositories in one folder.
 - **Shopping, with package tracking.** A built-in Shopping list holds what to buy and the packages on their way. **Fetch All** brings in your Walmart, AliExpress and Amazon orders that haven't arrived yet; or paste a tracking number and it's recognised (OnTrac, UPS, USPS, FedEx, DHL, Amazon). [More below](#shopping-and-packages).
 - **Wallet.** A built-in list of money in and out: type “Lunch 12.50” for spending or “Salary +2000” for income. It shows this month's income, spending and balance above the entries.
+- **Canvas.** Turn it on in Preferences and your pending Canvas assignments, quizzes and discussions come in as to-dos, soonest due first, each linked to its page in Canvas. Nothing to set up: it uses your Chrome sign-in. [More below](#canvas).
+- **Teams.** Turn it on in Preferences and every Teams chat with unread messages shows up, with what was said, **without being marked as read**. [More below](#teams).
 - **Undo** for deletes and completions, and a full set of keyboard shortcuts.
-- **Private.** Everything is kept in one JSON file on your computer. No account, no cloud. Ideas only goes online to read an OnTrac tracking number's status from OnTrac, and, when you press Fetch All, your own orders from Walmart, AliExpress and Amazon.
+- **Private.** Everything is kept in one JSON file on your computer. No account, no cloud. Ideas only goes online when you press a button: Fetch All for your Walmart, AliExpress and Amazon orders, the refresh button for OnTrac package status, and Fetch in Canvas or Teams. Nothing is fetched on its own, and nothing keeps running once Ideas is closed.
 
 ## Send to Claude Code
 
@@ -120,7 +122,7 @@ commit is kept and the button pushes it next time.
 
 ## Shopping and packages
 
-Shopping and Wallet are built in; they can't be deleted or renamed (an existing list called
+Shopping and Wallet are built in (and Canvas and Teams, once you turn them on); they can't be deleted or renamed (an existing list called
 Shopping or Wallet becomes the built-in one). If you don't use one, turn it off under
 **Preferences → Modules** (<kbd>Ctrl</kbd>+<kbd>,</kbd>): it leaves the sidebar and search, and
 everything in it is kept for when you turn it back on.
@@ -128,7 +130,7 @@ everything in it is kept for when you turn it back on.
 In **Shopping**, paste a tracking number into the add box, or press **+** next to **Packages**. The
 carrier is worked out from the number, and you can change it.
 
-- **OnTrac** (including LaserShip numbers): Ideas reads the status from OnTrac itself, shortly after the app opens and then every half hour. It shows where the package is and when it's due, and says when it's out for delivery, delayed or delivered.
+- **OnTrac** (including LaserShip numbers): Ideas reads the status from OnTrac itself when you press the refresh button beside **Packages**. It shows where the package is and when it's due, and says when it's out for delivery, delayed or delivered.
 - **UPS, USPS, FedEx, DHL and Amazon** don't publish tracking without an account, so their packages open on the carrier's website. Tick them off as **Received** when they arrive.
 
 **Clear Delivered Packages** in the list menu removes the ones that have arrived.
@@ -160,6 +162,46 @@ Pick **Spent** or **Income** next to the add box, then type what it was and how 
 The top of the Wallet shows this month's income, spending and balance, with every entry below it,
 newest first; the sidebar shows this month's balance. Open an entry to change its title,
 type or amount.
+
+## Canvas
+
+Canvas is off until you turn it on under **Preferences → Modules** (<kbd>Ctrl</kbd>+<kbd>,</kbd>). There's
+nothing to fill in: sign in to your school's Canvas in Google Chrome, and Ideas finds it there and reads
+it the way Fetch All reads your orders (a copy of Chrome's sign-in in `~/.cache/ideas/chrome-canvas`, no
+window, your own Chrome untouched). If your Canvas session has lapsed, it signs back in through your
+school the way Chrome would. It only reads.
+
+The Canvas list then brings in everything Canvas's To Do list has that you haven't submitted or marked
+done (assignments, quizzes, discussions, peer reviews and your own Canvas to-dos), including overdue
+work from the last four weeks. Each shows its course and when it's due, soonest first, and its link button
+opens it in Canvas. It's fetched only when you press **Fetch**.
+
+Something you submit in Canvas is ticked off here at the next fetch. Ticking one off or deleting it here
+doesn't change Canvas, and it isn't brought back. You can add to-dos of your own to the list too.
+
+From a terminal: `~/.local/share/ideas/orders-runtime/bin/python ideas_canvas.py [school.instructure.com]`
+prints what Ideas sees.
+
+## Teams
+
+Teams is off until you turn it on under **Preferences → Modules**. Sign in to Teams in Google Chrome
+(teams.microsoft.com, with "Stay signed in"); there's nothing to fill in.
+
+The Teams list shows one entry per chat with messages you haven't read, newest first: who it's with
+or the chat's name, how many are unread and when the last came, and the messages themselves in its
+notes. Its link button opens the newest message in Teams. It's fetched only when you press **Fetch**.
+
+- **Nothing is marked as read**, and you don't show up as online. Ideas reads with plain GET requests
+  using the token Teams keeps for itself, normally without running any of Teams' code. When that token
+  needs renewing, Teams is opened with no window just long enough to renew it, told it's in the
+  background, and every request it tries that could change something is refused.
+- If Chrome is signed in to more than one Microsoft account, the first fetch asks which one Teams
+  uses (and Canvas, if your school signs in with Microsoft), and remembers it. Change it later with
+  **Microsoft Account…** in the list's menu.
+- A chat you read in Teams leaves the list at the next fetch. Ticking one off here hides it until a new
+  message comes in that chat.
+- From a terminal: `~/.local/share/ideas/orders-runtime/bin/python ideas_teams.py [--chats]` prints what
+  Ideas sees (`--chats` leaves out channel posts).
 
 ## Keyboard and command line
 
@@ -197,7 +239,7 @@ Your lists are kept in `~/.local/share/ideas` unless you delete that folder.
 
 Bug reports and pull requests are welcome. Ideas is plain Python with no build step:
 `ideas_core.py` holds the data model (no GTK), `ideas.py` the interface, `ideas_git.py` the
-commit-and-push feature and `ideas_track.py` carrier detection and package tracking
+commit-and-push feature, `ideas_canvas.py` the Canvas reader, `ideas_teams.py` the Teams reader, `ideas_track.py` carrier detection and package tracking
 (`python3 ideas_track.py <number>` shows what Ideas sees for a package). Run `./ideas` from a clone to try your changes.
 
 If Ideas is useful to you, please ⭐ **star the repo**. It helps other people find it.

@@ -29,6 +29,7 @@ DEFAULT_SETTINGS = {
     "show_completed": False,
     "agent": "claude",        # the agent picked in the header: opened there, and the one to-dos show a button for
     "modules_off": [],        # built-in list kinds turned off in Preferences: hidden, but their data is kept
+    "modules_on": [],         # opt-in list kinds (OPT_IN_MODULES) turned on in Preferences
 }
 
 ITEM_DEFAULTS = {
@@ -46,13 +47,30 @@ ITEM_DEFAULTS = {
     "amount": None,           # Wallet: how much (always positive)
     "income": False,          # Wallet: money that came in rather than money spent
     "spent_on": None,         # Wallet: the day it happened (YYYY-MM-DD); the day it was added if unset
+    # Filled for a to-do fetched from Canvas (ideas_canvas):
+    "canvas_id": None,        # "<kind>:<Canvas id>", the same on every fetch
+    "canvas_kind": "",        # Assignment, Quiz, Discussion, ...
+    "course": "",             # the course it's for
+    "due": None,              # when it's due, local time (YYYY-MM-DDTHH:MM)
+    "url": "",                # its page: in Canvas, or a Teams chat's newest unread message
+    # Filled for an unread Teams chat (ideas_teams):
+    "teams_chat": None,         # the chat's conversation id
+    "teams_last": "",         # id of its newest unread message (a newer one reopens a chat you ticked off)
+    "teams_kind": "",         # chat, meeting or channel
+    "unread": 0,              # how many messages in it you haven't read
+    "teams_time": None,       # when the newest of them arrived, local time (YYYY-MM-DDTHH:MM)
+    "teams_messages": [],     # those messages, oldest first: {"from", "time" (local), "text", "quote"}
 }
 
 # Lists every user has, which can't be deleted or renamed.  kind -> how a new one starts out.
 BUILTIN_LISTS = {
     "shopping": {"name": "Shopping", "color": "green"},
     "wallet": {"name": "Wallet", "color": "orange"},
+    "canvas": {"name": "Canvas", "color": "red"},
+    "teams": {"name": "Teams", "color": "purple"},
 }
+# Built-in lists that stay off until they're turned on in Preferences (few people use them).
+OPT_IN_MODULES = ("canvas", "teams")
 
 PACKAGE_DEFAULTS = {
     "number": "",
@@ -84,7 +102,7 @@ STORE_NAMES = {"walmart": "Walmart", "aliexpress": "AliExpress", "amazon": "Amaz
 
 # Left over from the Teams reader, which was removed: dropped when the data is loaded.
 OLD_ITEM_KEYS = ("teams_id", "teams_url")
-OLD_SETTINGS = ("teams_checked",)
+OLD_SETTINGS = ("teams_checked", "canvas_url", "canvas_token")
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 
@@ -118,6 +136,32 @@ def _hash_password(password, salt):
 
 def now_str():
     return dt.datetime.now().isoformat(timespec="seconds")
+
+
+def _local_minute(iso):
+    """A UTC time like '2026-11-30T15:04:05.123Z' -> local '2026-11-30T10:04' (None if unreadable)."""
+    try:
+        d = dt.datetime.fromisoformat((iso or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if d.tzinfo:
+        d = d.astimezone().replace(tzinfo=None)
+    return d.isoformat(timespec="minutes")
+
+
+def _msg_num(mid):
+    try:
+        return int(mid)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _teams_line(msg):
+    """One unread Teams message as a line of notes: 'Dana: Can you look at this?'."""
+    text = " ".join((msg.get("text") or "").split())
+    if len(text) > 400:
+        text = text[:399] + "…"
+    return f"{msg['from']}: {text}" if msg.get("from") else text
 
 
 # ---------------------------------------------------------------- quick add
@@ -280,7 +324,10 @@ class Store:
     def save(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        # Readable by you alone: it holds the Wallet and your messages from Teams.
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump({"version": 2, "lists": self.lists, "items": self.items, "packages": self.packages,
                        "settings": self.settings}, f, ensure_ascii=False, indent=1)
             f.flush()
@@ -320,14 +367,16 @@ class Store:
     # -- modules (the built-in lists, which can be turned off)
 
     def module_on(self, kind):
+        if kind in OPT_IN_MODULES:
+            return kind in self.settings.get("modules_on", ())
         return kind not in self.settings.get("modules_off", ())
 
     def set_module(self, kind, on):
         """Show or hide a built-in list.  Hiding keeps everything in it for when it's turned back on."""
-        off = [k for k in self.settings.get("modules_off", ()) if k != kind] + ([] if on else [kind])
-        if off == list(self.settings.get("modules_off", ())):
+        if self.module_on(kind) == bool(on):
             return
-        self.settings["modules_off"] = off
+        key, listed = ("modules_on", on) if kind in OPT_IN_MODULES else ("modules_off", not on)
+        self.settings[key] = [k for k in self.settings.get(key, ()) if k != kind] + ([kind] if listed else [])
         if not self.shown_lists:                # never leave the sidebar empty
             self.lists.insert(0, {"id": new_id(), "name": "Ideas", "color": "blue", "folder": None, "kind": None})
         self.changed()
@@ -351,8 +400,10 @@ class Store:
                     have["name"] = spec["name"]
                     added = True
                 continue
-            lst = next((x for x in self.lists if not x.get("kind")
-                        and x["name"].strip().lower() == spec["name"].lower()), None)
+            # An opt-in list starts hidden, so it never takes over a list of yours with its name.
+            lst = None if kind in OPT_IN_MODULES else next(
+                (x for x in self.lists if not x.get("kind") and x["name"].strip().lower() == spec["name"].lower()),
+                None)
             if lst:
                 lst["kind"] = kind
                 lst["name"] = spec["name"]
@@ -546,20 +597,14 @@ class Store:
                 self.items.insert(min(i, len(self.items)), it)
         self.changed()
 
-    def move_list(self, list_id, delta):
-        """Move a list up or down past the lists you can see (hidden ones don't take a step)."""
-        shown = self.shown_lists
-        lst = self.get_list(list_id)
-        if lst not in shown:
+    def move_list(self, list_id, target_id, after=False):
+        """Put a list just before (or after) another one, as when it is dragged in the sidebar."""
+        lst, target = self.get_list(list_id), self.get_list(target_id)
+        if not lst or not target or lst is target:
             return
-        i = shown.index(lst)
-        j = max(0, min(len(shown) - 1, i + delta))
-        if i == j:
-            return
-        target = shown[j]
         self.lists.remove(lst)
         k = self.lists.index(target)
-        self.lists.insert(k + 1 if j > i else k, lst)
+        self.lists.insert(k + 1 if after else k, lst)
         self.changed()
 
     def set_setting(self, key, value):
@@ -595,11 +640,107 @@ class Store:
         if self.list_kind(list_id) == "wallet":
             entries = [it for _month, its in self.wallet_months(list_id) for it in its]   # newest first
             return [(None, entries)] if entries else []
-        secs = [(None, [it for it in mine if not it["done"]])]
+        open_ = [it for it in mine if not it["done"]]
+        if self.list_kind(list_id) == "canvas":     # soonest due first; those with no due date last
+            open_.sort(key=lambda it: (not it.get("due"), it.get("due") or ""))
+        elif self.list_kind(list_id) == "teams":    # the newest message first
+            open_.sort(key=lambda it: it.get("teams_time") or "", reverse=True)
+        secs = [(None, open_)]
         done = [it for it in mine if it["done"]]
         if show_completed and done:
             secs.append(("Completed", sorted(done, key=done_key, reverse=True)))
         return [(h, its) for h, its in secs if its]
+
+    # -- Canvas
+
+    def sync_canvas(self, todos, canvas=""):
+        """Bring the Canvas list in line with what Canvas has pending (ideas_canvas.run), at `canvas`.
+
+        A to-do new in Canvas is added; one already here gets its due date, course and link updated
+        (never its title or notes, which you may have changed).  One Canvas no longer lists as pending
+        (submitted, or marked done there) is ticked off.  Ticking one off here, or deleting it, sticks:
+        it isn't brought back while Canvas still lists it.  Returns {"added", "finished": [item...]}.
+        """
+        lst = self.list_of_kind("canvas")
+        out = {"added": [], "finished": []}
+        if not lst:
+            return out
+        when = now_str()
+        if canvas and canvas != self.settings.get("canvas_host"):
+            self.settings["canvas_seen"] = []      # another Canvas: everything there is new
+            self.settings["canvas_host"] = canvas
+        have = {it["canvas_id"]: it for it in self.items if it.get("canvas_id")}
+        before = set(self.settings.get("canvas_seen") or ())       # pending at the last fetch
+        pending = set()
+        for t in todos:
+            pending.add(t["id"])
+            fields = {"canvas_kind": t.get("kind") or "", "course": t.get("course") or "",
+                      "due": t.get("due"), "url": t.get("url") or ""}
+            it = have.get(t["id"])
+            if it:
+                it.update(fields)
+            elif t["id"] not in before:         # not one you deleted
+                it = dict(ITEM_DEFAULTS, id=new_id(), title=t["title"], created=when, list_id=lst["id"],
+                          canvas_id=t["id"], images=[], **fields)
+                self.items.append(it)
+                out["added"].append(it)
+        for cid, it in have.items():
+            if cid not in pending and not it["done"]:
+                it["done"], it["completed_at"] = True, when
+                out["finished"].append(it)
+        self.settings["canvas_seen"] = sorted(pending)
+        self.settings["canvas_fetched"] = when
+        self.changed()
+        return out
+
+    # -- Teams
+
+    def sync_teams(self, chats):
+        """Bring the Teams list in line with your unread chats (ideas_teams.run).
+
+        One to-do per chat with unread messages: titled with the chat's name, its notes the unread
+        messages, oldest first, one line each.  A chat you've since read in Teams leaves the list.
+        Ticking one off hides it until a newer message comes in that chat.
+        Returns {"added", "reopened", "removed": [item...]}.
+        """
+        lst = self.list_of_kind("teams")
+        out = {"added": [], "reopened": [], "removed": []}
+        if not lst:
+            return out
+        when = now_str()
+        have = {it["teams_chat"]: it for it in self.items if it.get("teams_chat")}
+        unread = set()
+        for c in chats:
+            msgs = c.get("messages") or []
+            if not c.get("id") or not msgs:
+                continue
+            unread.add(c["id"])
+            fields = {"title": c.get("title") or "Teams chat",
+                      "notes": "\n".join(_teams_line(m) for m in msgs),
+                      "teams_messages": [{"from": m.get("from") or "", "time": _local_minute(m.get("time")),
+                                          "text": m.get("text") or "", "quote": m.get("quote")} for m in msgs],
+                      "teams_last": str(msgs[-1].get("id") or ""), "teams_kind": c.get("kind") or "chat",
+                      "unread": c.get("unread") or len(msgs), "teams_time": _local_minute(c.get("time")),
+                      "url": c.get("url") or ""}
+            it = have.get(c["id"])
+            if not it:
+                it = dict(ITEM_DEFAULTS, id=new_id(), created=when, list_id=lst["id"], teams_chat=c["id"],
+                          images=[], **fields)
+                self.items.append(it)
+                out["added"].append(it)
+                continue
+            if it["done"]:
+                if _msg_num(fields["teams_last"]) <= _msg_num(it.get("teams_last")):
+                    continue                    # ticked off, and nothing new in it since
+                it["done"], it["completed_at"] = False, None
+                out["reopened"].append(it)
+            it.update(fields)
+        gone = {it["id"] for cid, it in have.items() if cid not in unread}
+        out["removed"] = [it for it in self.items if it["id"] in gone]
+        self.items = [it for it in self.items if it["id"] not in gone]
+        self.settings["teams_fetched"] = when
+        self.changed()
+        return out
 
     # -- wallet
 

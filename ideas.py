@@ -15,6 +15,7 @@ import shlex
 import shutil
 import sys
 import threading
+import urllib.parse
 
 import gi
 
@@ -24,9 +25,11 @@ gi.require_version("Graphene", "1.0")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gtk, Pango  # noqa: E402
 
+import ideas_canvas as canvas  # noqa: E402
 import ideas_core as core  # noqa: E402
 import ideas_git as gitx  # noqa: E402
 import ideas_orders as orders  # noqa: E402
+import ideas_teams as teams  # noqa: E402
 import ideas_track as track  # noqa: E402
 
 APP_ID = "io.github.voidrlm.Ideas"
@@ -55,6 +58,9 @@ def build_css():
     css = """
     .dot { min-width: 12px; min-height: 12px; border-radius: 99px; }
     .sidebar-count { font-feature-settings: "tnum"; opacity: 0.6; }
+    .navigation-sidebar row.dragging { opacity: 0.4; }
+    .navigation-sidebar row.drop-above { box-shadow: inset 0 2px 0 0 @accent_color; }
+    .navigation-sidebar row.drop-below { box-shadow: inset 0 -2px 0 0 @accent_color; }
     .section-heading { margin: 6px 4px 0 4px; }
     .item-title.done { text-decoration-line: line-through; opacity: 0.5; }
     .item-meta { font-size: 0.88em; }
@@ -90,6 +96,23 @@ def build_css():
     .wallet-summary { padding: 12px 4px; margin-bottom: 4px; }
     .wallet-figure { font-feature-settings: "tnum"; font-size: 1.35em; font-weight: 800; }
     .flow-toggle button { padding-left: 12px; padding-right: 12px; }
+    .due-soon { color: var(--accent-color); }
+    .fetch-btn { border-radius: 999px; padding: 3px 14px 3px 10px; min-height: 28px; font-weight: 600;
+                 color: var(--accent-color); background-color: alpha(var(--accent-bg-color), 0.14); }
+    .fetch-btn:hover { background-color: alpha(var(--accent-bg-color), 0.24); }
+    .fetch-btn:active { background-color: alpha(var(--accent-bg-color), 0.34); }
+    .fetch-btn.busy, .fetch-btn.busy:disabled { color: var(--window-fg-color); background-color: alpha(currentColor, 0.08);
+                                               opacity: 1; }
+    .fetch-when { font-size: 0.85em; margin-right: 2px; }
+    .convo-name { font-weight: 700; font-size: 0.92em; }
+    .convo-time { font-size: 0.82em; }
+    .convo-bubble { background-color: var(--card-bg-color); border-radius: 4px 14px 14px 14px;
+                    padding: 7px 12px; box-shadow: 0 0 0 1px var(--card-shade-color); }
+    .convo-bubble.follow { border-radius: 14px; }
+    .convo-quote { border-left: 3px solid var(--accent-color); border-radius: 2px; padding: 1px 0 1px 8px;
+                   margin-bottom: 4px; font-size: 0.9em; }
+    .convo-day { font-size: 0.82em; font-weight: 700; margin: 6px 0 2px; }
+    .due-late { color: var(--warning-color); }
     """
     for key, info in track.CARRIERS.items():
         c = info["color"]
@@ -491,6 +514,57 @@ def day_label(iso):
     return f"{d:%a}, {d:%b} {d.day}" + (f" {d.year}" if d.year != today.year else "")
 
 
+def due_label(iso):
+    """(text, css class) for a Canvas to-do's due date: "Due tomorrow, 11:59 PM", "Overdue · Mon, Nov 30"."""
+    try:
+        d = dt.datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return "", ""
+    now = dt.datetime.now()
+    today = now.date()
+    day = {today: "today", today + dt.timedelta(days=1): "tomorrow"}.get(d.date()) or day_label(d.date().isoformat())
+    when = f"{day}, {d:%-I:%M %p}"
+    if d < now:
+        return f"Overdue · was due {when}", "due-late"
+    return f"Due {when}", "due-soon" if d.date() <= today + dt.timedelta(days=1) else "dim-label"
+
+
+def time_label(iso):
+    """'10:04 AM' today, 'Mon, Nov 30, 10:04 AM' another day."""
+    try:
+        d = dt.datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return ""
+    clock = f"{d:%-I:%M %p}"
+    return clock if d.date() == dt.date.today() else f"{day_label(d.date().isoformat())}, {clock}"
+
+
+def web_label(it):
+    """What an item's link button says."""
+    return "Open in Teams" if it.get("teams_chat") else "Open in Canvas"
+
+
+def fetch_button(label, busy, action, tooltip, when=None):
+    """The Fetch button of a list that reads from somewhere (Shopping, Canvas, Teams): a pill with a
+    spinner while it works, and when it last fetched beside it."""
+    box = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
+    if when and not busy:
+        box.append(Gtk.Label(label=ago(when), css_classes=["dim-label", "fetch-when"],
+                             tooltip_text=f"Last fetched {ago(when)}"))
+    inner = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+    if busy:
+        inner.append(Adw.Spinner(width_request=14, height_request=14))
+        inner.append(Gtk.Label(label="Fetching…"))
+    else:
+        inner.append(Gtk.Image(icon_name="view-refresh-symbolic", pixel_size=14))
+        inner.append(Gtk.Label(label=label))
+    btn = Gtk.Button(child=inner, css_classes=["fetch-btn"] + (["busy"] if busy else []), sensitive=not busy,
+                     valign=Gtk.Align.CENTER, action_name=action, tooltip_text=tooltip)
+    btn.update_property([Gtk.AccessibleProperty.LABEL], ["Fetching" if busy else label])
+    box.append(btn)
+    return box
+
+
 def ago(iso):
     try:
         secs = (dt.datetime.now() - dt.datetime.fromisoformat(iso)).total_seconds()
@@ -575,6 +649,8 @@ def in_background(work, done):
 MODULES = (
     ("shopping", "Shopping", "A shopping list that tracks packages and fetches store orders"),
     ("wallet", "Wallet", "Income and spending, with this month's balance"),
+    ("canvas", "Canvas", "Your pending Canvas to-dos, each linked to its page in Canvas"),
+    ("teams", "Teams", "Your unread Teams chats, read without marking them as read"),
 )
 
 
@@ -616,6 +692,10 @@ class IdeasApp(Adw.Application):
         add("shortcuts", lambda *a: self._show_shortcuts(), accels=["<Control>question"])
         add("quit", lambda *a: self.quit(), accels=["<Control>q"])
         self.set_accels_for_action("window.close", ["<Control>w"])
+
+    def do_shutdown(self):
+        orders.stop_children()          # a fetch still running, and its Chrome, end with Ideas
+        Adw.Application.do_shutdown(self)
 
     def do_command_line(self, cmdline):
         args = cmdline.get_arguments()[1:]
@@ -726,11 +806,14 @@ class IdeasApp(Adw.Application):
                                              "comes back as it was when you turn it on again.")
         for kind, title, subtitle in MODULES:
             row = Adw.SwitchRow(title=title, subtitle=subtitle, active=self.store.module_on(kind))
-            row.connect("notify::active", lambda r, _p, k=kind: self.store.set_module(k, r.get_active()))
+            row.connect("notify::active", lambda r, _p, k=kind: self._set_module(k, r.get_active()))
             g.add(row)
         page.add(g)
         d.add(page)
         d.present(self.window)
+
+    def _set_module(self, kind, on):
+        self.store.set_module(kind, on)
 
     def _show_about(self):
         Adw.AboutDialog(
@@ -763,6 +846,10 @@ class MainWindow(Adw.ApplicationWindow):
         self.git_busy = set()           # list ids being committed and pushed right now
         self.pkg_busy = set()           # package ids whose status is being read right now
         self.orders_busy = False        # Fetch All is reading the stores right now
+        self.canvas_busy = False        # Canvas is being read right now
+        self.canvas_error = ""          # why the last Canvas fetch failed
+        self.teams_busy = False         # Teams is being read right now
+        self.teams_error = ""           # why the last Teams fetch failed
         self.wallet_open = False        # the Wallet's password was typed; it locks again when you leave it
         self._git_checking = self._git_again = self._closed = False
 
@@ -789,9 +876,8 @@ class MainWindow(Adw.ApplicationWindow):
         # Uncommitted work shows up when you come back to the window, and every half minute.
         self.connect("notify::is-active", lambda *_: self.is_active() and self.refresh_git())
         self._git_timer = GLib.timeout_add_seconds(30, lambda: (self.is_active() and self.refresh_git(), True)[1])
-        # Package status: shortly after opening, then every half hour.
-        self._pkg_timers = [GLib.timeout_add_seconds(3, lambda: self.refresh_packages(stale_minutes=15) and False),
-                            GLib.timeout_add_seconds(1800, lambda: (self.refresh_packages(), True)[1])]
+        # Nothing is fetched from the internet on its own: packages, orders, Canvas and Teams are read
+        # only when you press their button.
         self.refresh()
         self.refresh_git()
         self.split.set_show_content(True)
@@ -799,9 +885,6 @@ class MainWindow(Adw.ApplicationWindow):
     def _on_close_request(self, _win):
         self._closed = True
         GLib.source_remove(self._git_timer)
-        for t in self._pkg_timers:
-            GLib.source_remove(t)
-        self._pkg_timers = []
         self._clear_pending()
         st = self.store.settings
         st["window_maximized"] = self.is_maximized()
@@ -811,6 +894,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.store.save()
         self.store.disconnect(self._on_store_changed)
         self.app.window_closed(self)
+        GLib.idle_add(lambda: self.app.quit() and False)    # closing the window quits Ideas
         return False
 
     # -- actions
@@ -828,8 +912,6 @@ class MainWindow(Adw.ApplicationWindow):
         add("search", lambda *a: self.search_bar.set_search_mode(True), accels=["<Control>f"])
         add("edit-list", lambda a, v: self.edit_list_dialog(v.get_string()), "s")
         add("delete-list", lambda a, v: self.delete_list(v.get_string()), "s")
-        add("move-list-up", lambda a, v: self.store.move_list(v.get_string(), -1), "s")
-        add("move-list-down", lambda a, v: self.store.move_list(v.get_string(), 1), "s")
         add("clear-completed", lambda *a: self.clear_completed())
         add("item-open", lambda a, v: self.open_item(v.get_string()), "s")
         add("item-delete", lambda a, v: self.delete_item(v.get_string()), "s")
@@ -843,6 +925,10 @@ class MainWindow(Adw.ApplicationWindow):
         add("wallet-password", lambda *a: self.wallet_password_dialog())
         add("wallet-password-remove", lambda *a: self.wallet_password_dialog(remove=True))
         add("orders-fetch", lambda *a: self.fetch_orders())
+        add("canvas-fetch", lambda *a: self.fetch_canvas(manual=True))
+        add("teams-fetch", lambda *a: self.fetch_teams(manual=True))
+        add("ms-account", lambda a, v: self.pick_ms_account(v.get_string()), "s")
+        add("item-web", lambda a, v: self.open_item_page(v.get_string()), "s")
         add("packages-refresh", lambda *a: self.refresh_packages(manual=True))
         add("packages-clear", lambda *a: self.clear_done_packages())
         add("package-open", lambda a, v: self.open_package(v.get_string()), "s")
@@ -917,6 +1003,12 @@ class MainWindow(Adw.ApplicationWindow):
         right = Gtk.GestureClick(button=3)
         right.connect("pressed", self._on_sidebar_right_click)
         self.sidebar_list.add_controller(right)
+        drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+        drop.connect("motion", self._on_sidebar_drag_motion)
+        drop.connect("leave", lambda *_: self._mark_drop(None))
+        drop.connect("drop", self._on_sidebar_drop)
+        self.sidebar_list.add_controller(drop)
+        self._drop_row = None
         self.sidebar_scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER,
                                                    child=self.sidebar_list)
         tv.set_content(self.sidebar_scroller)
@@ -938,9 +1030,11 @@ class MainWindow(Adw.ApplicationWindow):
         for lst in self.store.shown_lists:
             row = Gtk.ListBoxRow()
             row.list_id = lst["id"]
+            self._make_row_draggable(row)
             # Fixed columns so every row lines up: [dot or icon] name [folder] [push] [count].
             box = Gtk.Box(spacing=10, margin_top=4, margin_bottom=4)
-            kind_icon = {"shopping": "ideas-cart-symbolic", "wallet": "ideas-wallet-symbolic"}.get(lst.get("kind"))
+            kind_icon = {"shopping": "ideas-cart-symbolic", "wallet": "ideas-wallet-symbolic",
+                         "canvas": "ideas-canvas-symbolic", "teams": "ideas-teams-symbolic"}.get(lst.get("kind"))
             if kind_icon:
                 lead = Gtk.Image(icon_name=kind_icon, pixel_size=14, css_classes=["list-icon", lst["color"]])
                 lead.set_size_request(14, 14)
@@ -1019,6 +1113,59 @@ class MainWindow(Adw.ApplicationWindow):
                 self.search_bar.set_search_mode(False)
             self.refresh(sidebar=False, scroll_top=True)
 
+    # Reordering: drag a row onto another; it lands above or below it depending on which half you drop on.
+
+    def _make_row_draggable(self, row):
+        src = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+        grab = [0, 0]
+
+        def prepare(_source, x, y):
+            grab[:] = int(x), int(y)
+            return Gdk.ContentProvider.new_for_value(row.list_id)
+
+        def begin(source, _drag):
+            source.set_icon(Gtk.WidgetPaintable.new(row).get_current_image(), *grab)
+            row.add_css_class("dragging")
+        src.connect("prepare", prepare)
+        src.connect("drag-begin", begin)
+        src.connect("drag-end", lambda *_: row.remove_css_class("dragging"))
+        row.add_controller(src)
+
+    def _drop_spot(self, y):
+        """(row, after) for a drop at y in the sidebar list, or (None, False)."""
+        row = self.sidebar_list.get_row_at_y(int(y))
+        if row is None:                         # below the last row: drop after it
+            n = 0
+            while self.sidebar_list.get_row_at_index(n + 1):
+                n += 1
+            return self.sidebar_list.get_row_at_index(n), True
+        ok, top = row.compute_point(self.sidebar_list, Graphene.Point().init(0, 0))
+        return row, y - top.y > row.get_height() / 2
+
+    def _mark_drop(self, row, after=False):
+        if self._drop_row:
+            self._drop_row.remove_css_class("drop-above")
+            self._drop_row.remove_css_class("drop-below")
+        self._drop_row = row
+        if row:
+            row.add_css_class("drop-below" if after else "drop-above")
+
+    def _on_sidebar_drag_motion(self, target, _x, y):
+        if target.get_current_drop().get_drag() is None:     # text dragged in from another app
+            return 0
+        row, after = self._drop_spot(y)
+        self._mark_drop(row, after)
+        return Gdk.DragAction.MOVE
+
+    def _on_sidebar_drop(self, target, list_id, _x, y):
+        row, after = self._drop_spot(y)
+        self._mark_drop(None)
+        if row is None or row.list_id == list_id or target.get_current_drop().get_drag() is None:
+            return False
+        target_id = row.list_id
+        GLib.idle_add(lambda: self.store.move_list(list_id, target_id, after) and False)  # rebuild after the drag ends
+        return True
+
     def _on_sidebar_right_click(self, gesture, _n, x, y):
         row = self.sidebar_list.get_row_at_y(int(y))
         if not row:
@@ -1042,11 +1189,7 @@ class MainWindow(Adw.ApplicationWindow):
                 cc.append("Commit and Push Changes…", f"win.list-push::{list_id}")
             menu.append_section(None, cc)
         menu.append("Edit List…", f"win.edit-list::{list_id}")
-        order = Gio.Menu()
-        order.append("Move Up", f"win.move-list-up::{list_id}")
-        order.append("Move Down", f"win.move-list-down::{list_id}")
-        menu.append_section(None, order)
-        if lst and not lst.get("kind"):         # Shopping and Wallet are always there
+        if lst and not lst.get("kind"):         # the built-in lists are always there
             danger = Gio.Menu()
             danger.append("Delete List…", f"win.delete-list::{list_id}")
             menu.append_section(None, danger)
@@ -1277,6 +1420,18 @@ class MainWindow(Adw.ApplicationWindow):
             pk.append("Check Packages Now", "win.packages-refresh")
             pk.append("Clear Delivered Packages", "win.packages-clear")
             menu.append_section(None, pk)
+        if lst.get("kind") == "canvas":
+            cv = Gio.Menu()
+            cv.append("Fetch from Canvas", "win.canvas-fetch")
+            if len(self.store.settings.get("ms_accounts") or ()) > 1:
+                cv.append("Microsoft Account…", "win.ms-account::canvas")
+            menu.append_section(None, cv)
+        if lst.get("kind") == "teams":
+            tm = Gio.Menu()
+            tm.append("Fetch from Teams", "win.teams-fetch")
+            if len(self.store.settings.get("ms_accounts") or ()) > 1:
+                tm.append("Microsoft Account…", "win.ms-account::teams")
+            menu.append_section(None, tm)
         menu.append_section(None, self._list_menu(self.list_id))
         self.view_menu_btn.set_menu_model(menu)
 
@@ -1306,6 +1461,16 @@ class MainWindow(Adw.ApplicationWindow):
             if not sections:
                 self.items_box.append(Gtk.Label(label="Nothing to buy. Add something above.", xalign=0,
                                                 css_classes=["dim-label", "pkg-hint"]))
+        if kind == "canvas":
+            self.content_stack.set_visible_child_name("items")
+            self._render_canvas_head(bool(sections))
+            if not sections:
+                return
+        if kind == "teams":
+            self.content_stack.set_visible_child_name("items")
+            self._render_teams_head(bool(sections))
+            if not sections:
+                return
         if not sections and kind != "shopping":
             self.content_stack.set_visible_child_name("empty")
             if search:
@@ -1382,7 +1547,20 @@ class MainWindow(Adw.ApplicationWindow):
             lb.append(color_dot(lst["color"], 8))
             lb.append(Gtk.Label(label=lst["name"], css_classes=["dim-label"]))
             meta.append(lb)
+        if it.get("canvas_id"):
+            due, due_cls = due_label(it.get("due"))
+            if due and not it["done"]:
+                meta.append(Gtk.Label(label=due, css_classes=[due_cls], tooltip_text=it.get("canvas_kind") or None))
+            if it.get("course"):
+                meta.append(Gtk.Label(label=it["course"], css_classes=["dim-label"],
+                                      ellipsize=Pango.EllipsizeMode.END, xalign=0))
+        if it.get("teams_chat") and not it["done"]:
+            when = time_label(it.get("teams_time"))
+            meta.append(Gtk.Label(label=f"{it.get('unread') or 1} unread" + (f" · {when}" if when else ""),
+                                  css_classes=["due-soon"], tooltip_text=(it.get("teams_kind") or "chat").title()))
         notes = it["notes"].strip().splitlines()
+        if it.get("teams_chat"):                  # the newest message first
+            notes.reverse()
         if notes:
             meta.append(Gtk.Label(label=notes[0], css_classes=["dim-label"], ellipsize=Pango.EllipsizeMode.END,
                                   xalign=0, hexpand=True))
@@ -1414,6 +1592,13 @@ class MainWindow(Adw.ApplicationWindow):
                 buttons.append(send)
             if buttons.get_first_child():
                 box.append(buttons)
+        if it.get("url"):
+            web = Gtk.Button(icon_name="adw-external-link-symbolic", css_classes=["flat", "circular"],
+                             valign=Gtk.Align.CENTER, tooltip_text=web_label(it))
+            web.set_action_name("win.item-web")
+            web.set_action_target_value(GLib.Variant("s", it["id"]))
+            web.update_property([Gtk.AccessibleProperty.LABEL], [web_label(it)])
+            box.append(web)
         row.set_child(box)
 
         right = Gtk.GestureClick(button=3)
@@ -1489,6 +1674,8 @@ class MainWindow(Adw.ApplicationWindow):
         iid = it["id"]
         menu = Gio.Menu()
         menu.append("Edit Details…", f"win.item-open::{iid}")
+        if it.get("url"):
+            menu.append(web_label(it), f"win.item-web::{iid}")
         lst = self.store.get_list(it["list_id"])
         if lst and lst.get("folder"):
             for key in self.app.agents:
@@ -1744,6 +1931,12 @@ class MainWindow(Adw.ApplicationWindow):
             ItemDialog(self, it).present(self)
         return False
 
+    def open_item_page(self, item_id):
+        """Open a to-do's page (a Canvas to-do's assignment, quiz, ...) in the web browser."""
+        it = self.store.get_item(item_id)
+        if it and it.get("url"):
+            Gtk.UriLauncher.new(it["url"]).launch(self, None, None)
+
     def clear_completed(self):
         ids = [it["id"] for it in self.store.items if it["done"] and it["list_id"] == self.list_id]
         if not ids:
@@ -1783,19 +1976,9 @@ class MainWindow(Adw.ApplicationWindow):
     def _render_packages(self):
         head = Gtk.Box(spacing=6, css_classes=["section-heading"])
         head.append(Gtk.Label(label="Packages", xalign=0, hexpand=True, css_classes=["heading"]))
-        fetch = Gtk.Box(spacing=6)
-        if self.orders_busy:
-            fetch.append(Adw.Spinner())
-            fetch.append(Gtk.Label(label="Fetching…"))
-        else:
-            fetch.append(Gtk.Image(icon_name="emblem-synchronizing-symbolic"))
-            fetch.append(Gtk.Label(label="Fetch All"))
-        when = self.store.settings.get("orders_fetched")
-        head.append(Gtk.Button(child=fetch, css_classes=["flat"], valign=Gtk.Align.CENTER,
-                               sensitive=not self.orders_busy, action_name="win.orders-fetch",
-                               tooltip_text="Read the orders still on their way from Walmart, AliExpress and "
-                                            "Amazon (signed in with Google Chrome)"
-                                            + (f"\nLast fetched {ago(when)}" if when else "")))
+        head.append(fetch_button("Fetch All", self.orders_busy, "win.orders-fetch",
+                                 "Read the orders still on their way from Walmart, AliExpress and Amazon "
+                                 "(signed in with Google Chrome)", self.store.settings.get("orders_fetched")))
         live = [p for p in self.store.packages if p["carrier"] in track.LIVE and not self.store.package_done(p)]
         if live:
             if self.pkg_busy:
@@ -1986,6 +2169,187 @@ class MainWindow(Adw.ApplicationWindow):
             self.toast("No delivered packages to clear")
             return
         self.toast(f"Cleared {plural(len(removed), 'delivered package')}", lambda: self.store.restore_packages(removed))
+
+    # -- Canvas
+
+    def _render_canvas_head(self, has_items):
+        """The Canvas list's heading: Fetch, and why the last fetch failed or what to do first."""
+        head = Gtk.Box(spacing=6, css_classes=["section-heading"])
+        head.append(Gtk.Label(label="Pending in Canvas", xalign=0, hexpand=True, css_classes=["heading"]))
+        st = self.store.settings
+        when, host = st.get("canvas_fetched"), urllib.parse.urlsplit(st.get("canvas_host") or "").netloc
+        head.append(fetch_button("Fetch", self.canvas_busy, "win.canvas-fetch",
+                                 "Read your pending to-dos from Canvas" + (f" ({host})" if host else ""), when))
+        self.items_box.append(head)
+        if self.canvas_error:
+            hint = self.canvas_error
+        elif has_items:
+            return
+        elif when:
+            hint = "Nothing pending in Canvas. Add a to-do of your own above."
+        elif self.canvas_busy:
+            return
+        else:
+            hint = ("Sign in to your school's Canvas in Google Chrome, then press Fetch. Your pending "
+                    "assignments, quizzes and discussions come in here, each linked to its page in Canvas.")
+        self.items_box.append(Gtk.Label(label=hint, xalign=0, wrap=True, css_classes=["dim-label", "pkg-hint"]))
+
+    def fetch_canvas(self, manual=True):
+        """Read what's pending in Canvas and bring the Canvas list in line with it."""
+        if self.canvas_busy or not self.store.module_on("canvas"):
+            return False
+        self.canvas_busy = True
+        if not orders.runtime_ready():
+            self.toast("Setting up Canvas fetching. This happens once and takes about a minute…")
+        account = self.store.settings.get("canvas_account")
+        in_background(lambda: canvas.run(account=account), lambda res: self._canvas_fetched(res, manual))
+        self._refresh_if_canvas()
+        return False
+
+    def _canvas_fetched(self, res, manual):
+        self.canvas_busy = False
+        if self._closed:
+            return
+        if isinstance(res, dict) and res.get("accounts"):
+            self.canvas_error = ""
+            self._refresh_if_canvas()
+            self.pick_ms_account("canvas", res["accounts"])
+            return
+        if isinstance(res, Exception) or not res.get("ok"):
+            self.canvas_error = str(res if isinstance(res, Exception) else res.get("error")) or "Couldn't read Canvas"
+            if manual:
+                self.toast(self.canvas_error)
+            self._refresh_if_canvas()
+            return
+        self.canvas_error = ""
+        res, out = res.get("todos") or [], self.store.sync_canvas(res.get("todos") or [], res.get("canvas") or "")
+        bits = []
+        if out["added"]:
+            bits.append(f"{plural(len(out['added']), 'new to-do')} from Canvas")
+        if out["finished"]:
+            bits.append(f"{plural(len(out['finished']), 'to-do')} done in Canvas ticked off")
+        if bits:
+            self.toast(" · ".join(bits))
+        elif manual:
+            self.toast(f"{plural(len(res), 'to-do')} pending in Canvas" if res else "Nothing pending in Canvas")
+        self._refresh_if_canvas()
+
+    def _refresh_if_canvas(self):
+        if self.store.list_kind(self.list_id) == "canvas" and not self.search_entry.get_text().strip():
+            self.refresh(sidebar=False)
+
+    # -- Teams
+
+    def _render_teams_head(self, has_items):
+        """The Teams list's heading: Fetch, and why the last fetch failed or what to do first."""
+        head = Gtk.Box(spacing=6, css_classes=["section-heading"])
+        head.append(Gtk.Label(label="Unread in Teams", xalign=0, hexpand=True, css_classes=["heading"]))
+        when = self.store.settings.get("teams_fetched")
+        head.append(fetch_button("Fetch", self.teams_busy, "win.teams-fetch",
+                                 "Read your unread chats from Teams, without marking them as read", when))
+        self.items_box.append(head)
+        if self.teams_error:
+            hint = self.teams_error
+        elif has_items:
+            return
+        elif when:
+            hint = "No unread chats. Add a to-do of your own above."
+        elif self.teams_busy:
+            return
+        else:
+            hint = ("Sign in to Teams in Google Chrome, then press Fetch. Your unread chats come in here "
+                    "without being marked as read, each linked to its newest message.")
+        self.items_box.append(Gtk.Label(label=hint, xalign=0, wrap=True, css_classes=["dim-label", "pkg-hint"]))
+
+    def fetch_teams(self, manual=True):
+        """Read your unread Teams chats (ideas_teams, in Chrome with no window) and bring the Teams list in line."""
+        if self.teams_busy or not self.store.module_on("teams"):
+            return False
+        self.teams_busy = True
+        if not orders.runtime_ready():
+            self.toast("Setting up Teams fetching. This happens once and takes about a minute…")
+        account = self.store.settings.get("teams_account")
+        in_background(lambda: teams.run(account=account), lambda res: self._teams_fetched(res, manual))
+        self._refresh_if_teams()
+        return False
+
+    def _teams_fetched(self, res, manual):
+        self.teams_busy = False
+        if self._closed:
+            return
+        if isinstance(res, dict) and res.get("accounts"):
+            self.teams_error = ""
+            self._refresh_if_teams()
+            self.pick_ms_account("teams", res["accounts"])
+            return
+        if isinstance(res, Exception) or not res.get("ok"):
+            self.teams_error = str(res if isinstance(res, Exception) else res.get("error")) or "Couldn't read Teams"
+            if manual:
+                self.toast(self.teams_error)
+            self._refresh_if_teams()
+            return
+        self.teams_error = ""
+        out = self.store.sync_teams(res.get("chats") or [])
+        new = len(out["added"]) + len(out["reopened"])
+        if new:
+            self.toast(f"{plural(new, 'chat')} with new messages in Teams")
+        elif manual:
+            n = sum(1 for it in self.store.items if it.get("teams_chat") and not it["done"])
+            self.toast(f"{plural(n, 'unread chat')} in Teams" if n else "No unread chats in Teams")
+        self._refresh_if_teams()
+
+    def pick_ms_account(self, module, accounts=None):
+        """Ask which Microsoft account Canvas or Teams signs in with, remember it, and fetch again."""
+        st = self.store.settings
+        known = st.setdefault("ms_accounts", [])
+        for a in accounts or ():
+            if a not in known:
+                known.append(a)
+        self.store.changed()
+        accounts = list(accounts or known)
+        name = "Canvas" if module == "canvas" else "Teams"
+        if len(accounts) < 2:
+            self.toast(f"Only one Microsoft account is signed in to Chrome; {name} uses it")
+            return
+        current = st.get(f"{module}_account")
+        d = Adw.AlertDialog(heading="Which Microsoft Account?",
+                            body=f"Chrome is signed in to more than one. {name} will sign in with the one you "
+                                 "pick, and Ideas remembers it. You can change it from the list's menu.")
+        group = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        first = None
+        for a in accounts:
+            check = Gtk.CheckButton(group=first, active=(a == current) or (not current and first is None),
+                                    valign=Gtk.Align.CENTER)
+            first = first or check
+            row = Adw.ActionRow(title=a, activatable_widget=check)
+            row.add_prefix(check)
+            row.account = a
+            row.check = check
+            group.append(row)
+        d.set_extra_child(group)
+        d.add_response("cancel", "Cancel")
+        d.add_response("use", "Use This Account")
+        d.set_response_appearance("use", Adw.ResponseAppearance.SUGGESTED)
+        d.set_default_response("use")
+        d.set_close_response("cancel")
+
+        def chosen(_d, response):
+            if response != "use":
+                return
+            row = group.get_first_child()
+            while row:
+                if row.check.get_active():
+                    st[f"{module}_account"] = row.account
+                    self.store.changed()
+                    (self.fetch_canvas if module == "canvas" else self.fetch_teams)()
+                    return
+                row = row.get_next_sibling()
+        d.connect("response", chosen)
+        d.present(self)
+
+    def _refresh_if_teams(self):
+        if self.store.list_kind(self.list_id) == "teams" and not self.search_entry.get_text().strip():
+            self.refresh(sidebar=False)
 
     def add_package_dialog(self):
         d = Adw.AlertDialog(heading="Track a Package")
@@ -2334,7 +2698,8 @@ class PackageDialog(Adw.Dialog):
 class ItemDialog(Adw.Dialog):
     def __init__(self, win, item):
         self.is_expense = win.store.list_kind(item["list_id"]) == "wallet"
-        super().__init__(title="Entry" if self.is_expense else "Details", content_width=420)
+        super().__init__(title="Entry" if self.is_expense else "Details",
+                         content_width=480 if item.get("teams_messages") else 420)
         self.win = win
         self.store = win.store
         self.item_id = item["id"]
@@ -2368,8 +2733,13 @@ class ItemDialog(Adw.Dialog):
         g.add(self.priority_row)
         body.append(g)
 
+        # An unread Teams chat: its messages as a conversation, in place of the notes.
+        convo = item.get("teams_messages") or []
+        if convo:
+            body.append(self._conversation(convo, item.get("unread") or len(convo)))
+
         # Notes, with the images under them (to-dos only).
-        gn = Adw.PreferencesGroup(title="Notes", visible=not self.is_expense)
+        gn = Adw.PreferencesGroup(title="Notes", visible=not self.is_expense and not convo)
         add_img = Gtk.Button(icon_name="insert-image-symbolic", css_classes=["flat"], valign=Gtk.Align.CENTER,
                              tooltip_text="Add Images… (or paste with Ctrl+V, or drop them here)")
         add_img.connect("clicked", self._pick_images)
@@ -2394,6 +2764,13 @@ class ItemDialog(Adw.Dialog):
         body.append(self.claude_group)
         self.list_row.connect("notify::selected", lambda *_: self._sync_claude())
 
+        if item.get("url"):
+            gw = Adw.PreferencesGroup()
+            web = Adw.ButtonRow(title=web_label(item), end_icon_name="adw-external-link-symbolic")
+            web.connect("activated", lambda *_: self.win.open_item_page(self.item_id))
+            gw.add(web)
+            body.append(gw)
+
         gx = Adw.PreferencesGroup()
         delete = Adw.ButtonRow(title="Delete Entry" if self.is_expense else "Delete To-do",
                                start_icon_name="user-trash-symbolic",
@@ -2405,6 +2782,64 @@ class ItemDialog(Adw.Dialog):
         self._refresh_images()
         self._sync_claude()
         self.connect("closed", self._apply)
+
+    # -- a Teams conversation
+
+    def _conversation(self, messages, unread):
+        """The unread messages of a Teams chat as a conversation: each sender's run of messages under
+        their avatar and name, a bubble per message, a reply's quote on top of it, and a line where the
+        day changes."""
+        group = Adw.PreferencesGroup(title=f"{unread} Unread", description="Not marked as read in Teams")
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=2, margin_bottom=2)
+        run_box, run_from, run_day, day = None, None, None, None
+        for m in messages:
+            when = m.get("time") or ""
+            m_day = when[:10]
+            if m_day and m_day != day:
+                day = m_day
+                d = dt.date.fromisoformat(day)
+                text = "Today" if d == dt.date.today() else \
+                    "Yesterday" if d == dt.date.today() - dt.timedelta(days=1) else day_label(day)
+                col.append(Gtk.Label(label=text, css_classes=["dim-label", "convo-day"], halign=Gtk.Align.CENTER))
+                run_from = None
+            who = m.get("from") or "Someone"
+            clock = f"{dt.datetime.fromisoformat(when):%-I:%M %p}" if len(when) >= 16 else ""
+            if who != run_from or run_day != day:
+                run_from, run_day = who, day
+                row = Gtk.Box(spacing=10)
+                row.append(Adw.Avatar(size=32, text=who, show_initials=True, valign=Gtk.Align.START))
+                run_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
+                head = Gtk.Box(spacing=8)
+                head.append(Gtk.Label(label=who, xalign=0, css_classes=["convo-name"],
+                                      ellipsize=Pango.EllipsizeMode.END))
+                if clock:
+                    head.append(Gtk.Label(label=clock, css_classes=["dim-label", "convo-time"]))
+                run_box.append(head)
+                row.append(run_box)
+                col.append(row)
+                first = True
+            else:
+                first = False
+            bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, halign=Gtk.Align.START, margin_end=28,
+                             css_classes=["convo-bubble"] + ([] if first else ["follow"]),
+                             tooltip_text=None if first or not clock else clock)
+            q = m.get("quote")
+            if q:
+                qb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, css_classes=["convo-quote"])
+                if q.get("from"):
+                    qb.append(Gtk.Label(label=q["from"], xalign=0, css_classes=["convo-name", "dim-label"]))
+                if q.get("text"):
+                    qb.append(Gtk.Label(label=q["text"], xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                                        lines=3, ellipsize=Pango.EllipsizeMode.END, css_classes=["dim-label"],
+                                        max_width_chars=48))
+                bubble.append(qb)
+            bubble.append(Gtk.Label(label=m.get("text") or "", xalign=0, wrap=True, selectable=True,
+                                    wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=48))
+            run_box.append(bubble)
+        scroller = Gtk.ScrolledWindow(child=col, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                      propagate_natural_height=True, max_content_height=440)
+        group.add(scroller)
+        return group
 
     # -- images
 
