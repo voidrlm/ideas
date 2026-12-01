@@ -29,6 +29,7 @@ import ideas_canvas as canvas  # noqa: E402
 import ideas_core as core  # noqa: E402
 import ideas_git as gitx  # noqa: E402
 import ideas_orders as orders  # noqa: E402
+import ideas_presence as presence  # noqa: E402
 import ideas_teams as teams  # noqa: E402
 import ideas_track as track  # noqa: E402
 
@@ -717,6 +718,7 @@ class IdeasApp(Adw.Application):
             self.window = MainWindow(self)
         self.window.present()
         self.check_claude_runs()        # sessions that finished while Ideas was closed
+        self.window.sync_keep_active()  # Keep me Available after a restart, if it's on
 
     def _got_shell_facts(self, facts):
         agents = detect_agents(facts if isinstance(facts, dict) else None)
@@ -814,6 +816,8 @@ class IdeasApp(Adw.Application):
 
     def _set_module(self, kind, on):
         self.store.set_module(kind, on)
+        if kind == "teams" and self.window:
+            self.window.sync_keep_active()      # Keep me Available stops with the Teams list, and comes back with it
 
     def _show_about(self):
         Adw.AboutDialog(
@@ -2241,7 +2245,18 @@ class MainWindow(Adw.ApplicationWindow):
     # -- Teams
 
     def _render_teams_head(self, has_items):
-        """The Teams list's heading: Fetch, and why the last fetch failed or what to do first."""
+        """The Teams list's heading: Keep me Available, Fetch, and why the last fetch failed or what to do first."""
+        lb = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        on = bool(self.store.settings.get("teams_keep_active"))
+        row = Adw.SwitchRow(title="Keep Me Available", active=on, subtitle=self._keep_active_text(),
+                            tooltip_text="Teams doesn't switch you to Away while this is on, even with Ideas closed. "
+                                         "A tiny background task does it, without a browser.")
+        row.connect("notify::active", lambda r, _p: self.set_keep_active(r.get_active()))
+        self._keep_active_row = row
+        lb.append(row)
+        self.items_box.append(lb)
+        if on and not getattr(self, "_keep_active_timer", None):
+            self._keep_active_timer = GLib.timeout_add_seconds(20, self._tick_keep_active)
         head = Gtk.Box(spacing=6, css_classes=["section-heading"])
         head.append(Gtk.Label(label="Unread in Teams", xalign=0, hexpand=True, css_classes=["heading"]))
         when = self.store.settings.get("teams_fetched")
@@ -2260,6 +2275,48 @@ class MainWindow(Adw.ApplicationWindow):
             hint = ("Sign in to Teams in Google Chrome, then press Fetch. Your unread chats come in here "
                     "without being marked as read, each linked to its newest message.")
         self.items_box.append(Gtk.Label(label=hint, xalign=0, wrap=True, css_classes=["dim-label", "pkg-hint"]))
+
+    def _keep_active_text(self):
+        """The Keep Me Available row's subtitle: what Teams shows you as, or why it isn't working."""
+        if not self.store.settings.get("teams_keep_active"):
+            return "Off · Teams may show you as Away when you're idle"
+        st = presence.status(check_unit=False)
+        if st["error"]:
+            return st["error"]
+        if not st["ok_at"] or not st["running"]:
+            return "Starting…"
+        return f"On · Teams shows you as {presence.SHOWN.get(st['shown'], st['shown'] or 'Available')}"
+
+    def _tick_keep_active(self):
+        row = getattr(self, "_keep_active_row", None)
+        if self._closed or not self.store.settings.get("teams_keep_active"):
+            self._keep_active_timer = None
+            return False
+        if row is not None and row.get_root() is self:
+            row.set_subtitle(self._keep_active_text())
+        return True
+
+    def set_keep_active(self, on):
+        if bool(self.store.settings.get("teams_keep_active")) == on:
+            return
+        self.store.set_setting("teams_keep_active", on)
+        self.sync_keep_active()
+        if on and not orders.runtime_ready():
+            self.toast("Setting up Teams sign-in. This happens once and takes about a minute…")
+
+    def sync_keep_active(self):
+        """Start or stop the background task to match the switch (and the Teams list being on)."""
+        on = bool(self.store.settings.get("teams_keep_active")) and self.store.module_on("teams")
+        account = self.store.settings.get("teams_account")
+
+        def done(res):
+            if isinstance(res, Exception) and not self._closed:
+                self.toast(f"Keep Me Available: {res}")
+            if not self._closed and getattr(self, "_keep_active_row", None) is not None:
+                self._keep_active_row.set_subtitle(self._keep_active_text())
+        in_background(lambda: presence.start(account) if on else presence.stop(), done)
+        if on and not getattr(self, "_keep_active_timer", None):
+            self._keep_active_timer = GLib.timeout_add_seconds(20, self._tick_keep_active)
 
     def fetch_teams(self, manual=True):
         """Read your unread Teams chats (ideas_teams, in Chrome with no window) and bring the Teams list in line."""

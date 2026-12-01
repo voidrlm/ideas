@@ -27,7 +27,9 @@ message: {"id", "from", "time", "text", "quote": {"from", "text"} | null, "url"}
 
 import asyncio
 import base64
+import contextlib
 import datetime as dt
+import fcntl
 import html
 import json
 import os
@@ -353,7 +355,32 @@ async def fetch_unread(ctx, chats_only=False, account=None):
     return chats, sorted(set(t.refused))
 
 
+@contextlib.contextmanager
+def profile_lock(timeout=240):
+    """One Chrome at a time in PROFILE: fetching chats and ideas_presence's sign-in share it."""
+    os.makedirs(orders.CACHE, exist_ok=True)
+    with open(PROFILE + ".lock", "w") as f:
+        deadline = time.time() + timeout
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.time() > deadline:
+                    raise Problem("Teams is busy in another fetch. Try again in a minute")
+                time.sleep(1)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
 async def fetch_all(show=False, chats_only=False, account=None):
+    with profile_lock():
+        return await _fetch_all(show, chats_only, account)
+
+
+async def _fetch_all(show=False, chats_only=False, account=None):
     from playwright.async_api import async_playwright
     root, prof = orders.pick_profile(COOKIE_DOMAINS, "No Chrome profile found. Sign in to Teams in "
                                                      "Google Chrome first.")
