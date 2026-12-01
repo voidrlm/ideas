@@ -29,8 +29,6 @@ import ideas_canvas as canvas  # noqa: E402
 import ideas_core as core  # noqa: E402
 import ideas_git as gitx  # noqa: E402
 import ideas_icloud as icloud  # noqa: E402
-import ideas_instagram as instagram  # noqa: E402
-import ideas_marketplace as marketplace  # noqa: E402
 import ideas_orders as orders  # noqa: E402
 import ideas_presence as presence  # noqa: E402
 import ideas_teams as teams  # noqa: E402
@@ -117,9 +115,6 @@ def build_css():
                    margin-bottom: 4px; font-size: 0.9em; }
     .convo-day { font-size: 0.82em; font-weight: 700; margin: 6px 0 2px; }
     .due-late { color: var(--warning-color); }
-    .ig-up { color: var(--success-color); font-weight: 700; }
-    .ig-down { color: var(--error-color); font-weight: 700; }
-    .ig-count { font-feature-settings: "tnum"; }
     """
     for key, info in track.CARRIERS.items():
         c = info["color"]
@@ -550,30 +545,11 @@ def time_label(iso):
 
 def web_label(it):
     """What an item's link button says."""
-    if it.get("ig_kind"):
-        return "Open in Instagram" if it.get("ig_chat") else "Open Profile in Instagram"
-    return "Open in Teams" if it.get("teams_chat") else "Open in Messenger" if it.get("market_chat") \
-        else "Open in Canvas"
-
-
-def count_label(n):
-    """1234 -> '1,234'; 12345 -> '12.3K'; 1234567 -> '1.2M' (as Instagram shows them)."""
-    if n is None:
-        return "–"
-    if n >= 1_000_000:
-        return f"{n / 1_000_000:.1f}".rstrip("0").rstrip(".") + "M"
-    if n >= 10_000:
-        return f"{n / 1000:.1f}".rstrip("0").rstrip(".") + "K"
-    return f"{n:,}"
-
-
-def delta_label(n):
-    """+5, −2 (a true minus sign), or "" for no change."""
-    return f"+{n:,}" if n > 0 else f"−{-n:,}" if n < 0 else ""
+    return "Open in Teams" if it.get("teams_chat") else "Open in Canvas"
 
 
 def fetch_button(label, busy, action, tooltip, when=None):
-    """The Fetch button of a list that reads from somewhere (Shopping, Canvas, Teams, Marketplace): a pill with a
+    """The Fetch button of a list that reads from somewhere (Shopping, Canvas, Teams, Reminders): a pill with a
     spinner while it works, and when it last fetched beside it."""
     box = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
     if when and not busy:
@@ -679,9 +655,6 @@ MODULES = (
     ("wallet", "Wallet", "Income and spending, with this month's balance"),
     ("canvas", "Canvas", "Your pending Canvas to-dos, each linked to its page in Canvas"),
     ("teams", "Teams", "Your unread Teams chats, read without marking them as read"),
-    ("marketplace", "Marketplace", "Your unread Facebook Marketplace chats, read without marking them as read"),
-    ("instagram", "Instagram", "Follow requests, unread messages without marking them as seen, and "
-                               "how the people you pin gain or lose followers"),
     ("icloud", "iCloud Reminders", "The reminders still to do on your iPhone, by list, with their due dates"),
 )
 
@@ -885,13 +858,8 @@ class MainWindow(Adw.ApplicationWindow):
         self.canvas_error = ""          # why the last Canvas fetch failed
         self.teams_busy = False         # Teams is being read right now
         self.teams_error = ""           # why the last Teams fetch failed
-        self.market_busy = False        # Marketplace is being read right now
-        self.market_error = ""          # why the last Marketplace fetch failed
-        self.ig_busy = False            # Instagram is being read right now
-        self.ig_error = ""              # why the last Instagram fetch failed
         self.icloud_busy = False        # iCloud Reminders is being read right now
         self.icloud_error = ""          # why the last iCloud fetch failed
-        self.ig_problems = []           # what the last Instagram fetch couldn't read, though the rest came in
         self.wallet_open = False        # the Wallet's password was typed; it locks again when you leave it
         self._git_checking = self._git_again = self._closed = False
 
@@ -918,7 +886,7 @@ class MainWindow(Adw.ApplicationWindow):
         # Uncommitted work shows up when you come back to the window, and every half minute.
         self.connect("notify::is-active", lambda *_: self.is_active() and self.refresh_git())
         self._git_timer = GLib.timeout_add_seconds(30, lambda: (self.is_active() and self.refresh_git(), True)[1])
-        # Nothing is fetched from the internet on its own: packages, orders, Canvas, Teams and Marketplace are read
+        # Nothing is fetched from the internet on its own: packages, orders, Canvas, Teams and Reminders are read
         # only when you press their button.
         self.refresh()
         self.refresh_git()
@@ -969,13 +937,7 @@ class MainWindow(Adw.ApplicationWindow):
         add("orders-fetch", lambda *a: self.fetch_orders())
         add("canvas-fetch", lambda *a: self.fetch_canvas(manual=True))
         add("teams-fetch", lambda *a: self.fetch_teams(manual=True))
-        add("marketplace-fetch", lambda *a: self.fetch_marketplace(manual=True))
-        add("instagram-fetch", lambda *a: self.fetch_instagram(manual=True))
         add("icloud-fetch", lambda *a: self.fetch_icloud(manual=True))
-        add("ig-pin-dialog", lambda *a: self.pin_ig_dialog())
-        add("ig-pin", lambda a, v: self.pin_ig_user(v.get_string()), "s")
-        add("ig-unpin", lambda a, v: self.unpin_ig_user(v.get_string()), "s")
-        add("ig-profile", lambda a, v: self.open_ig_profile(v.get_string()), "s")
         add("ms-account", lambda a, v: self.pick_ms_account(v.get_string()), "s")
         add("item-web", lambda a, v: self.open_item_page(v.get_string()), "s")
         add("packages-refresh", lambda *a: self.refresh_packages(manual=True))
@@ -1084,8 +1046,6 @@ class MainWindow(Adw.ApplicationWindow):
             box = Gtk.Box(spacing=10, margin_top=4, margin_bottom=4)
             kind_icon = {"shopping": "ideas-cart-symbolic", "wallet": "ideas-wallet-symbolic",
                          "canvas": "ideas-canvas-symbolic", "teams": "ideas-teams-symbolic",
-                         "marketplace": "ideas-marketplace-symbolic",
-                         "instagram": "ideas-instagram-symbolic",
                          "icloud": "ideas-icloud-symbolic"}.get(lst.get("kind"))
             if kind_icon:
                 lead = Gtk.Image(icon_name=kind_icon, pixel_size=14, css_classes=["list-icon", lst["color"]])
@@ -1330,10 +1290,6 @@ class MainWindow(Adw.ApplicationWindow):
             entry.set_text("")
             self.track_package(text)
             return
-        if kind == "instagram" and not self.pending_images and re.fullmatch(r"@\S+", text):
-            if self.pin_ig_user(text):
-                entry.set_text("")
-            return
         item = self.app.quick_add(text, self.list_id, self.pending_images, income=self.income_btn.get_active())
         if item is None:
             self.toast("Add the amount too, like “Salary 2000”" if self.income_btn.get_active()
@@ -1488,15 +1444,6 @@ class MainWindow(Adw.ApplicationWindow):
             if len(self.store.settings.get("ms_accounts") or ()) > 1:
                 tm.append("Microsoft Account…", "win.ms-account::teams")
             menu.append_section(None, tm)
-        if lst.get("kind") == "marketplace":
-            mk = Gio.Menu()
-            mk.append("Fetch from Marketplace", "win.marketplace-fetch")
-            menu.append_section(None, mk)
-        if lst.get("kind") == "instagram":
-            ig = Gio.Menu()
-            ig.append("Fetch from Instagram", "win.instagram-fetch")
-            ig.append("Pin Someone…", "win.ig-pin-dialog")
-            menu.append_section(None, ig)
         if lst.get("kind") == "icloud":
             ic = Gio.Menu()
             ic.append("Fetch from iCloud", "win.icloud-fetch")
@@ -1540,20 +1487,9 @@ class MainWindow(Adw.ApplicationWindow):
             self._render_teams_head(bool(sections))
             if not sections:
                 return
-        if kind == "marketplace":
-            self.content_stack.set_visible_child_name("items")
-            self._render_marketplace_head(bool(sections))
-            if not sections:
-                return
         if kind == "icloud":
             self.content_stack.set_visible_child_name("items")
             self._render_icloud_head(bool(sections))
-            if not sections:
-                return
-        if kind == "instagram":
-            self.content_stack.set_visible_child_name("items")
-            self._render_instagram_head(bool(sections))
-            self._render_ig_pins()
             if not sections:
                 return
         if not sections and kind != "shopping":
@@ -1639,16 +1575,12 @@ class MainWindow(Adw.ApplicationWindow):
             if it.get("course"):
                 meta.append(Gtk.Label(label=it["course"], css_classes=["dim-label"],
                                       ellipsize=Pango.EllipsizeMode.END, xalign=0))
-        chat = it.get("teams_chat") or it.get("market_chat") or it.get("ig_chat")
+        chat = it.get("teams_chat")
         if chat and not it["done"]:
-            when = time_label(it.get("teams_time") or it.get("market_time") or it.get("ig_time"))
-            kind = (it.get("teams_kind") or "chat").title() if it.get("teams_chat") else "Marketplace chat" \
-                if it.get("market_chat") else "Message request" if it.get("ig_kind") == "message_request" \
-                else "Instagram chat"
+            when = time_label(it.get("teams_time"))
+            kind = (it.get("teams_kind") or "chat").title()
             meta.append(Gtk.Label(label=f"{it.get('unread') or 1} unread" + (f" · {when}" if when else ""),
                                   css_classes=["due-soon"], tooltip_text=kind))
-        elif it.get("ig_id") and not it["done"] and it.get("ig_time") and it["ig_kind"] != "request":
-            meta.append(Gtk.Label(label=time_label(it["ig_time"]), css_classes=["due-soon"]))
         notes = it["notes"].strip().splitlines()
         if chat:                                  # the newest message first
             notes.reverse()
@@ -1705,8 +1637,6 @@ class MainWindow(Adw.ApplicationWindow):
         if lst.get("kind") == "wallet":
             text = ("Add income, like “Salary 2000”…" if self.income_btn.get_active()
                     else "Add spending, like “Lunch 12.50”…")
-        elif lst.get("kind") == "instagram":
-            text = "Type @username to pin someone, or add a to-do…"
         elif lst.get("kind") == "shopping":
             text = "Add something to buy, or paste a tracking number…"
         else:
@@ -1769,10 +1699,6 @@ class MainWindow(Adw.ApplicationWindow):
         menu.append("Edit Details…", f"win.item-open::{iid}")
         if it.get("url"):
             menu.append(web_label(it), f"win.item-web::{iid}")
-        if it.get("ig_user") and not self.store.get_ig_pin(it["ig_user"]):
-            item = Gio.MenuItem.new(f"Pin @{it['ig_user']}", None)
-            item.set_action_and_target_value("win.ig-pin", GLib.Variant("s", it["ig_user"]))
-            menu.append_item(item)
         lst = self.store.get_list(it["list_id"])
         if lst and lst.get("folder"):
             for key in self.app.agents:
@@ -2448,62 +2374,6 @@ class MainWindow(Adw.ApplicationWindow):
             self.toast(f"{plural(n, 'unread chat')} in Teams" if n else "No unread chats in Teams")
         self._refresh_if_teams()
 
-    # -- Marketplace
-
-    def _render_marketplace_head(self, has_items):
-        """The Marketplace list's heading: Fetch, and why the last fetch failed or what to do first."""
-        head = Gtk.Box(spacing=6, css_classes=["section-heading"])
-        head.append(Gtk.Label(label="Unread in Marketplace", xalign=0, hexpand=True, css_classes=["heading"]))
-        when = self.store.settings.get("marketplace_fetched")
-        head.append(fetch_button("Fetch", self.market_busy, "win.marketplace-fetch",
-                                 "Read your unread Marketplace chats, without marking them as read", when))
-        self.items_box.append(head)
-        if self.market_error:
-            hint = self.market_error
-        elif has_items:
-            return
-        elif when:
-            hint = "No unread Marketplace chats. Add a to-do of your own above."
-        elif self.market_busy:
-            return
-        else:
-            hint = ("Sign in to messenger.com in Google Chrome, then press Fetch. Your unread Marketplace "
-                    "chats come in here without being marked as read, each linked to its chat.")
-        self.items_box.append(Gtk.Label(label=hint, xalign=0, wrap=True, css_classes=["dim-label", "pkg-hint"]))
-
-    def fetch_marketplace(self, manual=True):
-        """Read your unread Marketplace chats (ideas_marketplace, in Chrome with no window) and bring the
-        Marketplace list in line."""
-        if self.market_busy or not self.store.module_on("marketplace"):
-            return False
-        self.market_busy = True
-        if not orders.runtime_ready():
-            self.toast("Setting up Marketplace fetching. This happens once and takes about a minute…")
-        in_background(marketplace.run, lambda res: self._marketplace_fetched(res, manual))
-        self._refresh_if_kind("marketplace")
-        return False
-
-    def _marketplace_fetched(self, res, manual):
-        self.market_busy = False
-        if self._closed:
-            return
-        if isinstance(res, Exception) or not res.get("ok"):
-            self.market_error = str(res if isinstance(res, Exception) else res.get("error")) \
-                or "Couldn't read Marketplace"
-            if manual:
-                self.toast(self.market_error)
-            self._refresh_if_kind("marketplace")
-            return
-        self.market_error = ""
-        out = self.store.sync_marketplace(res.get("chats") or [])
-        new = len(out["added"]) + len(out["reopened"])
-        if new:
-            self.toast(f"{plural(new, 'Marketplace chat')} with new messages")
-        elif manual:
-            n = sum(1 for it in self.store.items if it.get("market_chat") and not it["done"])
-            self.toast(f"{plural(n, 'unread Marketplace chat')}" if n else "No unread Marketplace chats")
-        self._refresh_if_kind("marketplace")
-
     # -- iCloud Reminders
 
     def _render_icloud_head(self, has_items):
@@ -2567,205 +2437,6 @@ class MainWindow(Adw.ApplicationWindow):
     def _refresh_if_kind(self, kind):
         if self.store.list_kind(self.list_id) == kind and not self.search_entry.get_text().strip():
             self.refresh(sidebar=False)
-
-    # -- Instagram
-
-    def _render_instagram_head(self, has_items):
-        """The Instagram list's heading: Fetch, and why the last fetch failed or what to do first."""
-        st = self.store.settings
-        head = Gtk.Box(spacing=6, css_classes=["section-heading"])
-        head.append(Gtk.Label(label="New on Instagram", xalign=0, hexpand=True, css_classes=["heading"]))
-        when, viewer = st.get("instagram_fetched"), st.get("ig_viewer")
-        head.append(fetch_button("Fetch", self.ig_busy, "win.instagram-fetch",
-                                 "Read your follow requests, unread messages and activity, and the counts of "
-                                 "the people you pin, without marking anything as seen"
-                                 + (f" (signed in as @{viewer})" if viewer else ""), when))
-        self.items_box.append(head)
-        if self.ig_error:
-            hint = self.ig_error
-        elif self.ig_problems:
-            hint = "Couldn't read everything: " + "; ".join(self.ig_problems)
-        elif has_items or self.ig_busy:
-            return
-        elif when:
-            hint = "Nothing new: no follow requests, unread messages or new followers."
-        else:
-            hint = ("Sign in to instagram.com in Google Chrome, then press Fetch. Follow requests, unread "
-                    "messages and new followers come in here, and nothing is marked as seen.")
-        self.items_box.append(Gtk.Label(label=hint, xalign=0, wrap=True, css_classes=["dim-label", "pkg-hint"]))
-
-    def _render_ig_pins(self):
-        """The people you pinned, with their followers and following and how they changed since the
-        fetch before the last."""
-        head = Gtk.Box(spacing=6, css_classes=["section-heading"])
-        head.append(Gtk.Label(label="Pinned", xalign=0, hexpand=True, css_classes=["heading"]))
-        head.append(Gtk.Button(icon_name="list-add-symbolic", css_classes=["flat", "circular"],
-                               valign=Gtk.Align.CENTER, action_name="win.ig-pin-dialog", tooltip_text="Pin Someone…"))
-        self.items_box.append(head)
-        pins = self.store.ig_pins
-        if not pins:
-            self.items_box.append(Gtk.Label(
-                label="Pin people to see how many followers and following they gain or lose from one fetch "
-                      "to the next. Type @username above, or right-click someone below.",
-                xalign=0, wrap=True, css_classes=["dim-label", "pkg-hint"]))
-            return
-        lb = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
-        lb.connect("row-activated", lambda _lb, row: self.open_ig_profile(row.username))
-        for p in pins:
-            lb.append(self._ig_pin_row(p))
-        self.items_box.append(lb)
-
-    def _ig_pin_row(self, p):
-        row = Gtk.ListBoxRow(css_classes=["item-row"], tooltip_text=f"Open @{p['username']} in Instagram")
-        row.username = p["username"]
-        box = Gtk.Box(spacing=12, margin_top=10, margin_bottom=10, margin_start=12, margin_end=12)
-        box.append(Adw.Avatar(size=32, text=p.get("name") or p["username"], show_initials=True,
-                              valign=Gtk.Align.CENTER))
-        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, hexpand=True, valign=Gtk.Align.CENTER)
-        title = Gtk.Box(spacing=6)
-        title.append(Gtk.Label(label=p.get("name") or "@" + p["username"], xalign=0,
-                               ellipsize=Pango.EllipsizeMode.END, css_classes=["item-title"]))
-        if p.get("name"):
-            title.append(Gtk.Label(label="@" + p["username"], xalign=0, ellipsize=Pango.EllipsizeMode.END,
-                                   css_classes=["dim-label"]))
-        if p.get("private"):
-            title.append(Gtk.Image(icon_name="system-lock-screen-symbolic", pixel_size=12, css_classes=["dim-label"],
-                                   tooltip_text="Private account"))
-        text.append(title)
-
-        status = Gtk.Box(spacing=5, css_classes=["item-meta"])
-        if self.ig_busy and p.get("checked") is None:
-            status.append(Gtk.Label(label="Reading…", css_classes=["dim-label"]))
-        elif p.get("followers") is None:
-            status.append(Gtk.Label(label=p.get("error") or "Not read yet: press Fetch", xalign=0, wrap=True,
-                                    css_classes=["pkg-error" if p.get("error") else "dim-label"]))
-        else:
-            delta = core.ig_delta(p) or (0, 0)
-            prev = (p.get("prev") or {}).get("checked")
-            since = f"Since the fetch {ago(prev)}" if prev else None
-            for i, (count, word, d) in enumerate(((p["followers"], "followers", delta[0]),
-                                                  (p["following"], "following", delta[1]))):
-                if i:
-                    status.append(Gtk.Label(label="·", css_classes=["dim-label"]))
-                status.append(Gtk.Label(label=f"{count_label(count)} {word}", css_classes=["ig-count"],
-                                        tooltip_text=f"{count:,} {word}"))
-                if d:
-                    status.append(Gtk.Label(label=delta_label(d), css_classes=["ig-up" if d > 0 else "ig-down"],
-                                            tooltip_text=since))
-            if p.get("error"):
-                status.append(Gtk.Label(label=f"· {p['error']}", css_classes=["pkg-error"],
-                                        ellipsize=Pango.EllipsizeMode.END))
-            elif p.get("checked"):
-                status.append(Gtk.Label(label=f"· {ago(p['checked'])}", css_classes=["dim-label"],
-                                        tooltip_text=f"Last read {ago(p['checked'])}"))
-        text.append(status)
-        box.append(text)
-
-        unpin = Gtk.Button(icon_name="view-pin-symbolic", css_classes=["flat", "circular"], valign=Gtk.Align.CENTER,
-                           tooltip_text="Unpin")
-        unpin.set_action_name("win.ig-unpin")
-        unpin.set_action_target_value(GLib.Variant("s", p["username"]))
-        unpin.update_property([Gtk.AccessibleProperty.LABEL], [f"Unpin @{p['username']}"])
-        box.append(unpin)
-        row.set_child(box)
-        return row
-
-    def fetch_instagram(self, manual=True, only=None):
-        """Read what's new on Instagram (ideas_instagram, in Chrome with no window) and bring the
-        Instagram list and the pins in line.  only: just read these pinned usernames' counts."""
-        if self.ig_busy or not self.store.module_on("instagram"):
-            return False
-        self.ig_busy = True
-        if not orders.runtime_ready():
-            self.toast("Setting up Instagram fetching. This happens once and takes about a minute…")
-        pins = [{"username": p["username"], "id": p.get("id")} for p in self.store.ig_pins
-                if only is None or p["username"] in only]
-        pins_only = only is not None
-        in_background(lambda: instagram.run(pins=pins, pins_only=pins_only),
-                      lambda res: self._instagram_fetched(res, manual, pins_only))
-        self._refresh_if_kind("instagram")
-        return False
-
-    def _instagram_fetched(self, res, manual, pins_only):
-        self.ig_busy = False
-        if self._closed:
-            return
-        if isinstance(res, Exception) or not res.get("ok"):
-            error = str(res if isinstance(res, Exception) else res.get("error")) or "Couldn't read Instagram"
-            if not pins_only:
-                self.ig_error = error
-            if manual or pins_only:
-                self.toast(error)
-            self._refresh_if_kind("instagram")
-            return
-        if not pins_only:
-            self.ig_error = ""
-            self.ig_problems = res.get("problems") or []
-        out = self.store.sync_instagram(res, pins_only=pins_only)
-        added = out["added"] + out["reopened"]
-        bits = []
-        for kind, word in (("request", "follow request"), ("follower", "new follower")):
-            n = sum(1 for it in added if it.get("ig_kind") == kind)
-            if n:
-                bits.append(plural(n, word))
-        n = sum(1 for it in added if it.get("ig_chat"))
-        if n:
-            bits.append(f"{plural(n, 'chat')} with new messages")
-        for pin in out["pins"][:2]:
-            d = core.ig_delta(pin)
-            change = ", ".join(f"{delta_label(x)} {w}" for x, w in zip(d, ("followers", "following")) if x)
-            bits.append(f"@{pin['username']} {change}")
-        if len(out["pins"]) > 2:
-            bits.append(f"{len(out['pins']) - 2} more pinned changed")
-        if bits:
-            self.toast(" · ".join(bits))
-        elif manual:
-            self.toast("Nothing new on Instagram")
-        self._refresh_if_kind("instagram")
-
-    def pin_ig_user(self, text, name=""):
-        """Pin someone by username (or @username, or profile link) and read their counts.  False if it
-        isn't a username."""
-        try:
-            pin, new = self.store.pin_ig_user(text, name)
-        except ValueError as e:
-            self.toast(str(e))
-            return False
-        username = pin["username"]
-        if not new:
-            self.toast(f"@{username} is already pinned")
-            return True
-        self.toast(f"Pinned @{username}", lambda: self.store.unpin_ig_user(username))
-        if self.ig_busy:
-            self.toast(f"@{username}'s counts come in with the next fetch")
-        else:
-            self.fetch_instagram(manual=False, only=[username])
-        return True
-
-    def unpin_ig_user(self, username):
-        removed = self.store.unpin_ig_user(username)
-        if removed:
-            self.toast(f"Unpinned @{username}", lambda: self.store.restore_ig_pin(*removed))
-
-    def open_ig_profile(self, username):
-        Gtk.UriLauncher.new(instagram.profile_url(username)).launch(self, None, None)
-
-    def pin_ig_dialog(self):
-        d = Adw.AlertDialog(heading="Pin Someone",
-                            body="Their followers and following show at the top of the Instagram list, with how "
-                                 "many they gained or lost since the fetch before.")
-        entry = Gtk.Entry(placeholder_text="Username or profile link", activates_default=True)
-        d.set_extra_child(entry)
-        d.add_response("cancel", "Cancel")
-        d.add_response("pin", "Pin")
-        d.set_response_appearance("pin", Adw.ResponseAppearance.SUGGESTED)
-        d.set_default_response("pin")
-        d.set_close_response("cancel")
-        d.set_response_enabled("pin", False)
-        entry.connect("changed", lambda e: d.set_response_enabled("pin", core.ig_username(e.get_text()) is not None))
-        d.connect("response", lambda _d, r: r == "pin" and self.pin_ig_user(entry.get_text()))
-        d.present(self)
-        entry.grab_focus()
 
     def pick_ms_account(self, module, accounts=None):
         """Ask which Microsoft account Canvas or Teams signs in with, remember it, and fetch again."""
@@ -3202,12 +2873,10 @@ class ItemDialog(Adw.Dialog):
         g.add(self.priority_row)
         body.append(g)
 
-        # An unread Teams or Marketplace chat: its messages as a conversation, in place of the notes.
+        # An unread Teams chat: its messages as a conversation, in place of the notes.
         convo = core.chat_messages(item)
         if convo:
-            body.append(self._conversation(convo, item.get("unread") or len(convo),
-                                           "Messenger" if item.get("market_chat") else
-                                           "Instagram" if item.get("ig_chat") else "Teams"))
+            body.append(self._conversation(convo, item.get("unread") or len(convo), "Teams"))
 
         # Notes, with the images under them (to-dos only).
         gn = Adw.PreferencesGroup(title="Notes", visible=not self.is_expense and not convo)
@@ -3254,7 +2923,7 @@ class ItemDialog(Adw.Dialog):
         self._sync_claude()
         self.connect("closed", self._apply)
 
-    # -- a Teams or Marketplace conversation
+    # -- a Teams conversation
 
     def _conversation(self, messages, unread, where="Teams"):
         """The unread messages of a chat as a conversation: each sender's run of messages under

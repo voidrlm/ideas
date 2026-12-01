@@ -52,7 +52,7 @@ ITEM_DEFAULTS = {
     "canvas_kind": "",        # Assignment, Quiz, Discussion, ...
     "course": "",             # the course it's for
     "due": None,              # when it's due, local time (YYYY-MM-DDTHH:MM)
-    "url": "",                # its page: in Canvas, a Teams chat's newest unread message, a Marketplace chat
+    "url": "",                # its page: in Canvas, or a Teams chat's newest unread message
     # Filled for an unread Teams chat (ideas_teams):
     "teams_chat": None,         # the chat's conversation id
     "teams_last": "",         # id of its newest unread message (a newer one reopens a chat you ticked off)
@@ -60,19 +60,6 @@ ITEM_DEFAULTS = {
     "unread": 0,              # how many messages in it you haven't read
     "teams_time": None,       # when the newest of them arrived, local time (YYYY-MM-DDTHH:MM)
     "teams_messages": [],     # those messages, oldest first: {"from", "time" (local), "text", "quote"}
-    # Filled for an unread Facebook Marketplace chat (ideas_marketplace), like a Teams chat:
-    "market_chat": None,      # the chat's thread key
-    "market_last": "",        # when its newest message came, in ms (a newer one reopens a chat you ticked off)
-    "market_time": None,      # the same, local time (YYYY-MM-DDTHH:MM)
-    "market_messages": [],    # its unread messages, oldest first: {"from", "time" (local), "text", "quote"}
-    # Filled for something new on Instagram (ideas_instagram); a conversation is a chat, like Teams':
-    "ig_kind": "",            # request, message, message_request, follower or activity (IG_SECTIONS)
-    "ig_id": None,            # "<ig_kind>:<Instagram id>" of a follow request or activity, the same every fetch
-    "ig_chat": None,          # a conversation's thread id
-    "ig_last": "",            # when its newest unread message came, in µs (a newer one reopens it once ticked off)
-    "ig_time": None,          # when it happened, local time (YYYY-MM-DDTHH:MM)
-    "ig_messages": [],        # a conversation's unread messages, oldest first, like teams_messages
-    "ig_user": "",            # the username it's about: who asked to follow, wrote, or followed you
     # Filled for a reminder fetched from iCloud Reminders (ideas_icloud); `due` as for Canvas, or a whole day:
     "icloud_id": None,        # the reminder's iCloud record name, the same on every fetch
     "icloud_list": "",        # the iCloud list it's in
@@ -86,18 +73,11 @@ BUILTIN_LISTS = {
     "wallet": {"name": "Wallet", "color": "orange"},
     "canvas": {"name": "Canvas", "color": "red"},
     "teams": {"name": "Teams", "color": "purple"},
-    "marketplace": {"name": "Marketplace", "color": "blue"},
-    "instagram": {"name": "Instagram", "color": "pink"},
     "icloud": {"name": "Reminders", "color": "yellow"},
 }
 # Built-in lists that stay off until they're turned on in Preferences (few people use them).
-OPT_IN_MODULES = ("canvas", "teams", "marketplace", "instagram", "icloud")
+OPT_IN_MODULES = ("canvas", "teams", "icloud")
 
-# How the Instagram list is laid out: (ig_kind, heading), in this order; your own to-dos come last.
-IG_SECTIONS = (("request", "Follow Requests"), ("message", "Messages"), ("message_request", "Message Requests"),
-               ("follower", "New Followers"), ("activity", "Activity"))
-IG_USERNAME = re.compile(r"[a-z0-9._]{1,30}")
-MAX_IG_PINS = 50
 
 PACKAGE_DEFAULTS = {
     "number": "",
@@ -127,9 +107,13 @@ PACKAGE_DEFAULTS = {
 
 STORE_NAMES = {"walmart": "Walmart", "aliexpress": "AliExpress", "amazon": "Amazon"}
 
-# Left over from the Teams reader, which was removed: dropped when the data is loaded.
-OLD_ITEM_KEYS = ("teams_id", "teams_url")
-OLD_SETTINGS = ("teams_checked", "canvas_url", "canvas_token")
+# Left over from readers that were removed (the old Teams reader, Marketplace, Instagram): dropped when the
+# data is loaded, along with the Marketplace and Instagram lists and what was fetched into them.
+OLD_ITEM_KEYS = ("teams_id", "teams_url", "market_chat", "market_last", "market_time", "market_messages",
+                 "ig_kind", "ig_id", "ig_chat", "ig_last", "ig_time", "ig_messages", "ig_user")
+OLD_SETTINGS = ("teams_checked", "canvas_url", "canvas_token", "marketplace_fetched", "instagram_fetched",
+                "ig_seen", "ig_pins", "ig_viewer")
+OLD_KINDS = ("marketplace", "instagram")
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 
@@ -184,8 +168,8 @@ def _msg_num(mid):
 
 
 def chat_messages(item):
-    """The unread messages of a Teams, Marketplace or Instagram chat, oldest first ([] for anything else)."""
-    return item.get("teams_messages") or item.get("market_messages") or item.get("ig_messages") or []
+    """The unread messages of a Teams chat, oldest first ([] for anything else)."""
+    return item.get("teams_messages") or []
 
 
 def _chat_line(msg):
@@ -194,24 +178,6 @@ def _chat_line(msg):
     if len(text) > 400:
         text = text[:399] + "…"
     return f"{msg['from']}: {text}" if msg.get("from") else text
-
-
-def ig_username(text):
-    """'@Jane.Doe', 'instagram.com/jane.doe/' or 'jane.doe' -> 'jane.doe' (None if it isn't one)."""
-    s = (text or "").strip()
-    m = re.search(r"instagram\.com/([^/?#\s]+)", s, re.I)
-    if m:
-        s = m.group(1)
-    s = s.lstrip("@").strip().lower()
-    return s if IG_USERNAME.fullmatch(s) else None
-
-
-def ig_delta(pin):
-    """(followers, following) gained since the refresh before the last one, or None before there are two."""
-    prev = pin.get("prev") or {}
-    if pin.get("followers") is None or prev.get("followers") is None:
-        return None
-    return pin["followers"] - prev["followers"], pin["following"] - prev["following"]
 
 
 # ---------------------------------------------------------------- quick add
@@ -348,7 +314,11 @@ class Store:
         for lst in self.lists:
             if lst["kind"] == "expenses":       # the Expenses list became the Wallet
                 lst["kind"] = "wallet"
-        self.items = [dict(ITEM_DEFAULTS, **it) for it in data.get("items", []) if it.get("id")]
+        gone = {lst["id"] for lst in self.lists if lst["kind"] in OLD_KINDS}
+        self.lists = [lst for lst in self.lists if lst["id"] not in gone]
+        self.items = [dict(ITEM_DEFAULTS, **it) for it in data.get("items", []) if it.get("id")
+                      and not (it.get("list_id") in gone and (it.get("market_chat") or it.get("ig_kind")))]
+        dropped = bool(gone)        # your own to-dos in those lists move to the first list (below)
         for it in self.items:
             it["images"] = list(it["images"] or ())
             for key in OLD_ITEM_KEYS:
@@ -356,6 +326,8 @@ class Store:
         self.settings = dict(DEFAULT_SETTINGS, **data.get("settings", {}))
         for key in OLD_SETTINGS:
             self.settings.pop(key, None)
+        for key in ("modules_on", "modules_off"):
+            self.settings[key] = [k for k in self.settings.get(key) or () if k not in OLD_KINDS]
         self.packages = [dict(PACKAGE_DEFAULTS, **p) for p in data.get("packages", []) if p.get("id")]
         if not self.lists:
             self.lists = [{"id": new_id(), "name": "Ideas", "color": "blue", "folder": None, "kind": None}]
@@ -364,7 +336,7 @@ class Store:
         for it in self.items:
             if it["list_id"] not in ids:
                 it["list_id"] = self.lists[0]["id"]
-        if fresh or added:
+        if fresh or added or dropped:
             try:
                 self.save()
             except OSError:
@@ -693,14 +665,9 @@ class Store:
         open_ = [it for it in mine if not it["done"]]
         if self.list_kind(list_id) in ("canvas", "icloud"):     # soonest due first; those with no due date last
             open_.sort(key=lambda it: (not it.get("due"), it.get("due") or ""))
-        elif self.list_kind(list_id) in ("teams", "marketplace"):     # the newest message first
-            open_.sort(key=lambda it: it.get("teams_time") or it.get("market_time") or "", reverse=True)
-        if self.list_kind(list_id) == "instagram":    # a section per kind, newest first; your own to-dos last
-            open_.sort(key=lambda it: it.get("ig_time") or "", reverse=True)
-            fetched = [(head, [it for it in open_ if it.get("ig_kind") == kind]) for kind, head in IG_SECTIONS]
-            own = [it for it in open_ if not it.get("ig_kind")]
-            secs = fetched + [("To-dos" if any(its for _h, its in fetched) else None, own)]
-        elif self.list_kind(list_id) == "icloud":     # a section per iCloud list, in iCloud's order; yours last
+        elif self.list_kind(list_id) == "teams":     # the newest message first
+            open_.sort(key=lambda it: it.get("teams_time") or "", reverse=True)
+        if self.list_kind(list_id) == "icloud":     # a section per iCloud list, in iCloud's order; yours last
             order = list(self.settings.get("icloud_lists") or ())
             names = order + sorted({it["icloud_list"] for it in open_ if it.get("icloud_id")} - set(order))
             fetched = [(name, [it for it in open_ if it.get("icloud_id") and it["icloud_list"] == name])
@@ -801,16 +768,12 @@ class Store:
         self.changed()
         return out
 
-    # -- Teams and Marketplace
+    # -- Teams
 
     def sync_teams(self, chats):
         """Bring the Teams list in line with your unread chats (ideas_teams.run).  See _sync_chats."""
         return self._sync_chats("teams", "teams", chats, "Teams chat",
                                 lambda c: {"teams_kind": c.get("kind") or "chat"})
-
-    def sync_marketplace(self, chats):
-        """Bring the Marketplace list in line with your unread chats (ideas_marketplace.run)."""
-        return self._sync_chats("marketplace", "market", chats, "Marketplace chat")
 
     def _sync_chats(self, kind, prefix, chats, untitled, extra=None, notify=True):
         """Bring the list of `kind` in line with the unread chats a reader returned.
@@ -860,134 +823,6 @@ class Store:
         if notify:
             self.changed()
         return out
-
-    # -- Instagram
-
-    def sync_instagram(self, res, pins_only=False):
-        """Bring the Instagram list in line with what ideas_instagram.run read, and update the pins.
-
-        A conversation with unread messages is a chat, as in Teams (see _sync_chats).  A follow request,
-        new follower or other activity is a to-do while Instagram still lists it: ticking one off or
-        deleting it here sticks, and one Instagram no longer lists (a request you answered, activity
-        you've seen in the app) leaves the list.  Something that couldn't be read (None) is left as it
-        is.  Returns {"added", "reopened", "removed": [item...], "pins": [pin whose counts changed]}.
-        """
-        lst = self.list_of_kind("instagram")
-        out = {"added": [], "reopened": [], "removed": [], "pins": []}
-        if not lst:
-            return out
-        when = now_str()
-        if res.get("threads") is not None:
-            def extra(c):
-                users = c.get("users") or []
-                return {"ig_kind": c.get("kind") or "message", "ig_user": users[0] if len(users) == 1 else ""}
-            chats = self._sync_chats("instagram", "ig", res["threads"], "Instagram chat", extra, notify=False)
-            for key in ("added", "reopened", "removed"):
-                out[key] += chats[key]
-        entries = {}
-        if res.get("requests") is not None:
-            entries["request"] = [{"id": r["id"], "title": r.get("name") or "@" + r["username"],
-                                   "notes": f"@{r['username']} wants to follow you", "user": r["username"],
-                                   "url": r.get("url") or "", "time": None} for r in res["requests"]]
-        if res.get("activity") is not None:
-            for kind in ("follower", "activity"):
-                entries[kind] = [{"id": a["id"], "title": a.get("text") or "", "notes": "", "user": a.get("username") or "",
-                                  "url": a.get("url") or "", "time": a.get("time")}
-                                 for a in res["activity"] if a.get("kind") == kind]
-        seen = dict(self.settings.get("ig_seen") or {})         # kind -> what Instagram listed last time
-        for kind, got in entries.items():
-            have = {it["ig_id"]: it for it in self.items if it.get("ig_id") and it.get("ig_kind") == kind}
-            before, listed = set(seen.get(kind) or ()), set()
-            for e in got:
-                iid = f"{kind}:{e['id']}"
-                listed.add(iid)
-                fields = {"ig_user": e["user"], "url": e["url"], "ig_time": _local_minute(e["time"])}
-                if iid in have:
-                    have[iid].update(fields)
-                elif iid not in before:             # not one you deleted
-                    it = dict(ITEM_DEFAULTS, id=new_id(), title=e["title"], notes=e["notes"], created=when,
-                              list_id=lst["id"], ig_kind=kind, ig_id=iid, images=[], **fields)
-                    if not it["ig_time"]:
-                        it["ig_time"] = when[:16]
-                    self.items.append(it)
-                    out["added"].append(it)
-            gone = {it["id"] for iid, it in have.items() if iid not in listed}
-            out["removed"] += [it for it in self.items if it["id"] in gone]
-            self.items = [it for it in self.items if it["id"] not in gone]
-            seen[kind] = sorted(listed)
-        self.settings["ig_seen"] = seen
-        out["pins"] = self._update_ig_pins(res.get("pins") or [], when)
-        if not pins_only:
-            self.settings["instagram_fetched"] = when
-            if res.get("viewer"):
-                self.settings["ig_viewer"] = res["viewer"]
-        self.changed()
-        return out
-
-    @property
-    def ig_pins(self):
-        """The people pinned in the Instagram list, in the order they were pinned:
-        {"username", "id", "name", "followers", "following", "posts", "private", "checked", "error",
-         "prev": {"followers", "following", "checked"} (the reading before the last) | None}."""
-        return self.settings.setdefault("ig_pins", [])
-
-    def get_ig_pin(self, username):
-        return next((p for p in self.ig_pins if p["username"] == username), None)
-
-    def pin_ig_user(self, text, name=""):
-        """Pin someone by username or profile link.  Returns (pin, new); ValueError if it isn't one."""
-        username = ig_username(text)
-        if not username:
-            raise ValueError("That isn't an Instagram username")
-        pin = self.get_ig_pin(username)
-        if pin:
-            return pin, False
-        if len(self.ig_pins) >= MAX_IG_PINS:
-            raise ValueError(f"You can pin up to {MAX_IG_PINS} people")
-        pin = {"username": username, "id": "", "name": name or "", "followers": None, "following": None,
-               "posts": None, "private": False, "checked": None, "error": None, "prev": None, "pinned": now_str()}
-        self.ig_pins.append(pin)
-        self.changed()
-        return pin, True
-
-    def unpin_ig_user(self, username):
-        """Unpin someone.  Returns (index, pin) for restore_ig_pin, or None."""
-        pin = self.get_ig_pin(username)
-        if not pin:
-            return None
-        i = self.ig_pins.index(pin)
-        self.ig_pins.remove(pin)
-        self.changed()
-        return i, pin
-
-    def restore_ig_pin(self, index, pin):
-        if not self.get_ig_pin(pin["username"]):
-            self.ig_pins.insert(min(index, len(self.ig_pins)), pin)
-            self.changed()
-
-    def _update_ig_pins(self, results, when):
-        """Take in the counts read for pinned people; the reading they replace is kept as "prev".
-        Returns the pins whose counts changed since that reading."""
-        changed = []
-        for r in results:
-            pin = self.get_ig_pin(r.get("pin"))
-            if not pin:                             # unpinned while it was being read
-                continue
-            if not r.get("ok"):
-                pin["error"] = r.get("error") or "Couldn't read it"
-                continue
-            if pin.get("followers") is not None:
-                pin["prev"] = {"followers": pin["followers"], "following": pin["following"], "checked": pin["checked"]}
-            pin.update(followers=r["followers"], following=r["following"], posts=r.get("posts"),
-                       name=r.get("name") or pin.get("name") or "", private=bool(r.get("private")),
-                       id=r.get("id") or pin.get("id") or "", checked=when, error=None)
-            renamed = ig_username(r.get("username"))
-            if renamed and renamed != pin["username"] and not self.get_ig_pin(renamed):
-                pin["username"] = renamed
-            delta = ig_delta(pin)
-            if delta and any(delta):
-                changed.append(pin)
-        return changed
 
     # -- wallet
 
