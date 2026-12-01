@@ -69,9 +69,12 @@ cd ideas && ./install.sh
 - **Shopping, with package tracking.** A built-in Shopping list holds what to buy and the packages on their way. **Fetch All** brings in your Walmart, AliExpress and Amazon orders that haven't arrived yet; or paste a tracking number and it's recognised (OnTrac, UPS, USPS, FedEx, DHL, Amazon). [More below](#shopping-and-packages).
 - **Wallet.** A built-in list of money in and out: type “Lunch 12.50” for spending or “Salary +2000” for income. It shows this month's income, spending and balance above the entries.
 - **Canvas.** Turn it on in Preferences and your pending Canvas assignments, quizzes and discussions come in as to-dos, soonest due first, each linked to its page in Canvas. Nothing to set up: it uses your Chrome sign-in. [More below](#canvas).
-- **Teams.** Turn it on in Preferences and every Teams chat with unread messages shows up, with what was said, **without being marked as read**. [More below](#teams).
+- **Teams.** Turn it on in Preferences and every Teams chat with unread messages shows up, with what was said, **without being marked as read**, and a **Keep Me Available** switch stops Teams showing you as Away. [More below](#teams).
+- **Marketplace.** Turn it on in Preferences and every Facebook Marketplace chat with unread messages shows up, buyer or seller, with what they said, **without being marked as read**. [More below](#marketplace).
+- **Instagram.** Turn it on in Preferences to see new follow requests, followers and other activity, and every conversation with unread messages, **without anything being marked as seen**. Pin people to see how many followers and following they gain or lose from one fetch to the next. [More below](#instagram).
+- **iCloud Reminders.** Turn it on in Preferences and the reminders still to do on your iPhone come in, grouped by their iCloud list, with due dates. A reminder you complete on your phone is ticked off here. It uses your Chrome sign-in and only reads. [More below](#icloud-reminders).
 - **Undo** for deletes and completions, and a full set of keyboard shortcuts.
-- **Private.** Everything is kept in one JSON file on your computer. No account, no cloud. Ideas only goes online when you press a button: Fetch All for your Walmart, AliExpress and Amazon orders, the refresh button for OnTrac package status, and Fetch in Canvas or Teams. Nothing is fetched on its own, and nothing keeps running once Ideas is closed.
+- **Private.** Everything is kept in one JSON file on your computer. No account, no cloud. Ideas only goes online when you press a button: Fetch All for your Walmart, AliExpress and Amazon orders, the refresh button for OnTrac package status, and Fetch in Canvas, Teams, Marketplace, Instagram or Reminders. Nothing is fetched on its own, and nothing keeps running once Ideas is closed, except Keep Me Available in the Teams list while you have it on.
 
 ## Send to Claude Code
 
@@ -122,7 +125,7 @@ commit is kept and the button pushes it next time.
 
 ## Shopping and packages
 
-Shopping and Wallet are built in (and Canvas and Teams, once you turn them on); they can't be deleted or renamed (an existing list called
+Shopping and Wallet are built in (and Canvas, Teams, Marketplace, Instagram and Reminders, once you turn them on); they can't be deleted or renamed (an existing list called
 Shopping or Wallet becomes the built-in one). If you don't use one, turn it off under
 **Preferences → Modules** (<kbd>Ctrl</kbd>+<kbd>,</kbd>): it leaves the sidebar and search, and
 everything in it is kept for when you turn it back on.
@@ -202,6 +205,84 @@ notes. Its link button opens the newest message in Teams. It's fetched only when
   message comes in that chat.
 - From a terminal: `~/.local/share/ideas/orders-runtime/bin/python ideas_teams.py [--chats]` prints what
   Ideas sees (`--chats` leaves out channel posts).
+- **Keep Me Available**, the switch at the top of the Teams list, stops Teams switching you to Away
+  while you're idle. A small background task (the systemd user unit `ideas-teams-active`, about 16 MB,
+  no browser) tells Teams every two minutes that a device of yours is in use; Teams shows the most
+  available of your devices, so Busy and Do not disturb still win. It keeps going after Ideas is closed,
+  starts again when Ideas opens, and stops when you turn it off. About once a day Chrome runs with no
+  window for a few seconds to renew its sign-in.
+
+## Marketplace
+
+Marketplace is off until you turn it on under **Preferences → Modules**. Sign in to
+[messenger.com](https://www.messenger.com) in Google Chrome; there's nothing to fill in.
+
+The Marketplace list shows one entry per Marketplace chat with messages you haven't read, newest first:
+who it's with and the listing (“Wyle · E Bike”), how many are unread and when the last came, and the
+messages themselves in its notes. Its link button opens the chat in Messenger. It's fetched only when
+you press **Fetch**.
+
+- **Nothing is marked as read**, and you don't show up as active. Ideas opens Messenger's Marketplace
+  folder in a copy of Chrome's sign-in (`~/.cache/ideas/chrome-marketplace`, no window, your own Chrome
+  untouched), told it's in the background. Of everything Messenger tries to send, only “fetch a list of
+  chats” goes out: marking a chat read, delivery receipts, presence and every other request that could
+  change something are refused.
+- It reads your newest Marketplace chats, a few pages back. A chat you read in Messenger or Facebook
+  leaves the list at the next fetch, as does one where you wrote last. Ticking one off here hides it
+  until a new message comes in that chat.
+- From a terminal: `~/.local/share/ideas/orders-runtime/bin/python ideas_marketplace.py` prints what
+  Ideas sees.
+
+## Instagram
+
+Instagram is off until you turn it on under **Preferences → Modules**. Sign in to
+[instagram.com](https://www.instagram.com) in Google Chrome; there's nothing to fill in. It's fetched
+only when you press **Fetch**, and the list is laid out in sections:
+
+- **Follow Requests**: everyone asking to follow you, each linked to their profile. Accept or decline
+  them in Instagram; an answered one leaves the list at the next fetch.
+- **Messages** and **Message Requests**: one entry per conversation with messages you haven't seen,
+  newest first, with the messages themselves (photos, reels and the like show as “[reel]”). Ticking one
+  off hides it until a new message comes in that conversation.
+- **New Followers** and **Activity**: what's new in your activity that you haven't looked at in
+  Instagram yet: who started following you, likes, comments and mentions.
+- **Pinned**: people you keep an eye on, with their followers and following, and in green or red how
+  many they gained or lost since the fetch before. Pin someone by typing `@username` in the add box,
+  with the **+** beside Pinned, or by right-clicking a follow request, follower or conversation. A
+  private account's counts show too. Pins follow a change of username.
+
+Ticking a follow request or a bit of activity off, or deleting it, sticks: it isn't brought back while
+Instagram still lists it. You can add to-dos of your own to the list too; they go under **To-dos**.
+
+- **Nothing is marked as seen.** Instagram's own code never runs: Ideas opens a blank page on
+  Instagram's address in a copy of Chrome's sign-in (`~/.cache/ideas/chrome-instagram`, no window, your
+  own Chrome untouched) and reads your inbox, follow requests, activity and pinned profiles from there
+  with plain read requests. Every request that could change something (seeing a message, clearing the
+  activity badge, answering a request) is refused before it leaves the browser.
+- It's light: one fetch is four requests, plus one per pinned person (at most 50), spaced out. Instagram
+  doesn't offer this officially, so don't fetch over and over; if it asks you to slow down or to confirm
+  it's you, Ideas says so, and you do that in Chrome.
+- From a terminal: `~/.local/share/ideas/orders-runtime/bin/python ideas_instagram.py [--pins=nasa,bob]`
+  prints what Ideas sees.
+
+## iCloud Reminders
+
+iCloud Reminders is off until you turn it on under **Preferences → Modules**; it adds a **Reminders**
+list. Sign in to [icloud.com](https://www.icloud.com) in Google Chrome (tick “Keep me signed in”) and
+press **Fetch**; there's nothing to fill in.
+
+The reminders that aren't completed come in under a heading per iCloud list (Groceries, Family, …),
+soonest due first, with their notes, due date and priority. A reminder completed or deleted in iCloud is
+ticked off here at the next fetch. A title or note you change here is kept; one changed in iCloud comes
+through while you haven't changed it here. Ticking one off or deleting it here doesn't change iCloud,
+and it isn't brought back. You can add to-dos of your own to the list too; they go under **To-dos**.
+
+- **It only reads.** Ideas opens iCloud's Reminders page in a copy of Chrome's sign-in
+  (`~/.cache/ideas/chrome-icloud`, no window, your own Chrome untouched) and asks the same iCloud
+  service the page uses for your lists and their open reminders. Nothing is written to iCloud.
+- Lists shared with you by someone else aren't read yet, only your own.
+- With Advanced Data Protection on, turn on **Access iCloud Data on the Web** on your iPhone first.
+- From a terminal: `~/.local/share/ideas/orders-runtime/bin/python ideas_icloud.py` prints what Ideas sees.
 
 ## Keyboard and command line
 
@@ -239,7 +320,7 @@ Your lists are kept in `~/.local/share/ideas` unless you delete that folder.
 
 Bug reports and pull requests are welcome. Ideas is plain Python with no build step:
 `ideas_core.py` holds the data model (no GTK), `ideas.py` the interface, `ideas_git.py` the
-commit-and-push feature, `ideas_canvas.py` the Canvas reader, `ideas_teams.py` the Teams reader, `ideas_track.py` carrier detection and package tracking
+commit-and-push feature, `ideas_canvas.py` the Canvas reader, `ideas_teams.py` the Teams reader, `ideas_presence.py` Keep Me Available, `ideas_marketplace.py` the Marketplace reader, `ideas_instagram.py` the Instagram reader, `ideas_icloud.py` the iCloud Reminders reader, `ideas_track.py` carrier detection and package tracking
 (`python3 ideas_track.py <number>` shows what Ideas sees for a package). Run `./ideas` from a clone to try your changes.
 
 If Ideas is useful to you, please ⭐ **star the repo**. It helps other people find it.

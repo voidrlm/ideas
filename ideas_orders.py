@@ -158,6 +158,21 @@ def start_chrome(binary, show=False, profile=PROFILE, extra=()):
     raise Problem("Chrome didn't start.")
 
 
+def keep_session_cookies(profile):
+    """Chrome drops session-only cookies when it starts unless it is restoring the last session, and
+    Messenger's sign-in cookies (c_user, xs) can be session-only: start as if restoring."""
+    path = os.path.join(profile, "Default", "Preferences")
+    try:
+        with open(path, encoding="utf-8") as f:
+            prefs = json.load(f)
+    except (OSError, ValueError):
+        prefs = {}
+    prefs.setdefault("session", {})["restore_on_startup"] = 1
+    prefs.setdefault("profile", {})["exit_type"] = "Normal"
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(prefs, f)
+
+
 # --------------------------------------------------------------------------- Microsoft's sign-in
 
 MS_SIGNIN_HOSTS = {"login.microsoftonline.com", "login.live.com", "login.microsoft.com"}
@@ -188,12 +203,16 @@ MS_PAGE_JS = r"""() => {
           password: !!document.querySelector('input[type=password]:not([aria-hidden=true])')};
 }"""
 
+# Click the account's own tile: the button named after it.  The row around it names the account too
+# but ignores clicks, and so does its "..." menu, so those are passed over.
 MS_PICK_JS = r"""(email) => {
-  for (const el of document.querySelectorAll('[data-test-id], [data-testid], #tilesHolder [role="button"], [role="listitem"]')) {
-    const said = ((el.getAttribute('data-test-id') || '') + ' ' + (el.getAttribute('data-testid') || '') + ' ' + (el.innerText || '')).toLowerCase();
-    if (said.includes(email)) { el.click(); return true; }
-  }
-  return false;
+  const name = el => (el.getAttribute('data-test-id') || el.getAttribute('data-testid') || '').toLowerCase();
+  const all = [...document.querySelectorAll('[data-test-id], [data-testid], #tilesHolder [role="button"], [role="listitem"]')]
+    .filter(el => !el.closest('#otherTile, [data-test-id="otherTile"]') && !name(el).endsWith('-menu-dots')
+                  && (name(el) + ' ' + (el.innerText || '')).toLowerCase().includes(email));
+  const el = all.find(el => name(el) === email) || all.find(el => !all.some(o => o !== el && el.contains(o)));
+  if (el) el.click();
+  return !!el;
 }"""
 
 MS_STAY_JS = r"""() => { const b = document.querySelector('#idSIButton9, input[type=submit], button[type=submit]'); if (b) b.click(); return !!b; }"""

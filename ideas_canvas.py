@@ -38,6 +38,7 @@ PROFILE = os.path.join(orders.CACHE, "chrome-canvas")
 SESSION_COOKIES = ("canvas_session", "_normandy_session", "_legacy_normandy_session", "log_session_id")
 NOT_CANVAS = ("instructure.com", "www.instructure.com", "community.canvaslms.com", "canvas.instructure.com")
 SIGN_IN_WAIT = 20           # seconds for a lapsed session to sign back in through the school
+SIGN_IN_MAX = 60            # ... and the most it gets, however many of Microsoft's steps it takes
 TIMEOUT = 20
 MAX_PAGES = 10
 LOOK_BACK_DAYS = 28         # overdue work this far back still counts as pending
@@ -189,12 +190,14 @@ async def sign_in(ctx, base, account=None):
     try:
         await pg.goto(base + "/", wait_until="domcontentloaded", timeout=orders.PAGE_WAIT)
         deadline = time.time() + SIGN_IN_WAIT
+        latest = time.time() + SIGN_IN_MAX
         while time.time() < deadline:
             if _on_canvas(pg.url, base):
                 return
             if (urllib.parse.urlsplit(pg.url).hostname or "") in orders.MS_SIGNIN_HOSTS:
                 if await orders.microsoft_step(pg, account):
-                    deadline = max(deadline, time.time() + 15)      # it moved on: give it time
+                    # it moved on: give it time, but not forever if the same step keeps coming back
+                    deadline = min(max(deadline, time.time() + 15), latest)
                     await pg.wait_for_timeout(1500)
                     continue
             await pg.wait_for_timeout(500)
