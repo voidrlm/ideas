@@ -71,7 +71,6 @@ ITEM_DEFAULTS = {
 BUILTIN_LISTS = {
     "shopping": {"name": "Shopping", "color": "green"},
     "wallet": {"name": "Wallet", "color": "orange"},
-    "loans": {"name": "Loans", "color": "pink"},
     "canvas": {"name": "Canvas", "color": "red"},
     "teams": {"name": "Teams", "color": "purple"},
     "icloud": {"name": "Reminders", "color": "yellow"},
@@ -122,7 +121,7 @@ OLD_ITEM_KEYS = ("teams_id", "teams_url", "market_chat", "market_last", "market_
                  "ig_kind", "ig_id", "ig_chat", "ig_last", "ig_time", "ig_messages", "ig_user")
 OLD_SETTINGS = ("teams_checked", "canvas_url", "canvas_token", "marketplace_fetched", "instagram_fetched",
                 "ig_seen", "ig_pins", "ig_viewer")
-OLD_KINDS = ("marketplace", "instagram")
+OLD_KINDS = ("marketplace", "instagram", "loans")      # Loans was a list for a while; it's a Wallet tab now
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 
@@ -442,10 +441,8 @@ class Store:
                 lst["kind"] = kind
                 lst["name"] = spec["name"]
             else:
-                new = {"id": new_id(), "name": spec["name"], "color": spec["color"], "folder": None, "kind": kind}
-                wallet = self.list_of_kind("wallet")        # Loans goes just below the Wallet
-                at = self.lists.index(wallet) + 1 if kind == "loans" and wallet else len(self.lists)
-                self.lists.insert(at, new)
+                self.lists.append({"id": new_id(), "name": spec["name"], "color": spec["color"], "folder": None,
+                                   "kind": kind})
             added = True
         return added
 
