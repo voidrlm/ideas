@@ -97,6 +97,8 @@ def build_css():
     .wallet-in { color: var(--success-color); }
     .wallet-summary { padding: 12px 4px; margin-bottom: 4px; }
     .wallet-figure { font-feature-settings: "tnum"; font-size: 1.35em; font-weight: 800; }
+    .wallet-month { font-weight: 700; }
+    .work-per { font-size: 0.85em; }
     .flow-toggle button { padding-left: 12px; padding-right: 12px; }
     .due-soon { color: var(--accent-color); }
     .fetch-btn { border-radius: 999px; padding: 3px 14px 3px 10px; min-height: 28px; font-weight: 600;
@@ -492,15 +494,25 @@ def net_money(income, spent):
 
 
 def month_label(month):
-    """"2026-11" -> "This Month" / "November" / "November 2025"."""
-    today = dt.date.today()
+    """"2026-11" -> "November 2026"."""
     try:
-        d = dt.date.fromisoformat(month + "-01")
+        return f"{dt.date.fromisoformat(month + '-01'):%B %Y}"
     except ValueError:
         return month
-    if (d.year, d.month) == (today.year, today.month):
-        return "This Month"
-    return f"{d:%B}" if d.year == today.year else f"{d:%B %Y}"
+
+
+WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+
+def ordinal(n):
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def work_schedule(w):
+    """"Every Friday" / "Monthly on the 1st"."""
+    if w.get("every") == "month":
+        return f"Monthly on the {ordinal(int(w.get('day') or 1))}"
+    return f"Every {WEEKDAYS[int(w.get('day') or 0) % 7]}"
 
 
 def day_label(iso):
@@ -861,6 +873,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.icloud_busy = False        # iCloud Reminders is being read right now
         self.icloud_error = ""          # why the last iCloud fetch failed
         self.wallet_open = False        # the Wallet's password was typed; it locks again when you leave it
+        self.wallet_month = None        # the month the Wallet shows ("2026-11"); None = this month
         self._git_checking = self._git_again = self._closed = False
 
         self.toasts = Adw.ToastOverlay()
@@ -885,6 +898,9 @@ class MainWindow(Adw.ApplicationWindow):
         self.connect("close-request", self._on_close_request)
         # Uncommitted work shows up when you come back to the window, and every half minute.
         self.connect("notify::is-active", lambda *_: self.is_active() and self.refresh_git())
+        # A work's pay goes into the Wallet on its pay day, also while Ideas stays open past midnight.
+        self.connect("notify::is-active", lambda *_: self.is_active() and self.store.pay_works())
+        self._pay_timer = GLib.timeout_add_seconds(600, lambda: (self.store.pay_works(), True)[1])
         self._git_timer = GLib.timeout_add_seconds(30, lambda: (self.is_active() and self.refresh_git(), True)[1])
         # Nothing is fetched from the internet on its own: packages, orders, Canvas, Teams and Reminders are read
         # only when you press their button.
@@ -932,6 +948,8 @@ class MainWindow(Adw.ApplicationWindow):
         add("list-push", lambda a, v: self.push_list(v.get_string()), "s")
         add("package-add", lambda *a: self.add_package_dialog())
         add("wallet-lock", lambda *a: self.lock_wallet())
+        add("work-add", lambda *a: self.work_dialog())
+        add("work-open", lambda a, v: self.work_dialog(v.get_string()), "s")
         add("wallet-password", lambda *a: self.wallet_password_dialog())
         add("wallet-password-remove", lambda *a: self.wallet_password_dialog(remove=True))
         add("orders-fetch", lambda *a: self.fetch_orders())
@@ -1121,6 +1139,7 @@ class MainWindow(Adw.ApplicationWindow):
                 self.wallet_open = False          # leaving the Wallet locks it again
                 GLib.idle_add(lambda: self._rebuild_sidebar() and False)
             self.list_id = row.list_id
+            self.wallet_month = None              # the Wallet opens on this month
             if self.search_bar.get_search_mode():
                 self.search_bar.set_search_mode(False)
             self.refresh(sidebar=False, scroll_top=True)
@@ -1286,6 +1305,8 @@ class MainWindow(Adw.ApplicationWindow):
         if not text and not self.pending_images:
             return
         kind = self.store.list_kind(self.list_id)
+        if kind == "wallet":
+            self.wallet_month = None    # a new entry is today's: show this month
         if kind == "shopping" and not self.pending_images and self._looks_like_tracking(text):
             entry.set_text("")
             self.track_package(text)
@@ -1477,6 +1498,10 @@ class MainWindow(Adw.ApplicationWindow):
             if not sections:
                 self.items_box.append(Gtk.Label(label="Nothing to buy. Add something above.", xalign=0,
                                                 css_classes=["dim-label", "pkg-hint"]))
+        if kind == "wallet":
+            self.content_stack.set_visible_child_name("items")
+            self._render_wallet()
+            return
         if kind == "canvas":
             self.content_stack.set_visible_child_name("items")
             self._render_canvas_head(bool(sections))
@@ -1498,11 +1523,6 @@ class MainWindow(Adw.ApplicationWindow):
                 self.empty.set_icon_name("system-search-symbolic")
                 self.empty.set_title("No Results")
                 self.empty.set_description("No to-dos match your search.")
-            elif kind == "wallet":
-                self.empty.set_icon_name("ideas-wallet-symbolic")
-                self.empty.set_title("Your Wallet Is Empty")
-                self.empty.set_description("Add what you spent, like “Lunch 12.50”, or what came in, "
-                                           "like “Salary +2000”.")
             else:
                 done = sum(1 for it in self.store.items if it["list_id"] == self.list_id and it["done"])
                 self.empty.set_icon_name("checkbox-checked-symbolic")
@@ -1510,18 +1530,8 @@ class MainWindow(Adw.ApplicationWindow):
                 self.empty.set_description("Add one above, or paste a screenshot with Ctrl+V.")
             return
         self.content_stack.set_visible_child_name("items")
-        if kind == "wallet":
-            self.items_box.append(self._wallet_summary())
         for heading, items in sections:
-            if heading and kind == "wallet":
-                income, spent = core.totals(items)
-                hb = Gtk.Box(spacing=8, css_classes=["section-heading"])
-                hb.append(Gtk.Label(label=month_label(heading), xalign=0, hexpand=True, css_classes=["heading"]))
-                hb.append(Gtk.Label(label=net_money(income, spent),
-                                    tooltip_text=f"{money(income)} in, {money(spent)} spent",
-                                    css_classes=["heading", "month-total"] + (["wallet-in"] if income > spent else [])))
-                self.items_box.append(hb)
-            elif heading:
+            if heading:
                 self.items_box.append(Gtk.Label(label=heading, xalign=0, css_classes=["heading", "section-heading"]))
             lb = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
             lb.connect("row-activated", lambda _lb, row: self.open_item(row.item_id))
@@ -1643,17 +1653,174 @@ class MainWindow(Adw.ApplicationWindow):
             text = "Add an idea or to-do…  (paste an image with Ctrl+V)"
         self.quick_entry.set_placeholder_text(text)
 
-    def _wallet_summary(self):
-        """Total income, spending and what's left, above the Wallet's entries."""
-        income, spent = self.store.month_totals(self.list_id)
-        card = Gtk.Box(css_classes=["card", "wallet-summary"], homogeneous=True)
+    # -- the Wallet: works, then a month's income, spending and entries
+
+    def _shown_month(self):
+        """The month the Wallet shows, kept between its first entry's month and this one."""
+        this = dt.date.today().isoformat()[:7]
+        first = min(self.store.wallet_first_month(self.list_id), this)
+        return min(max(self.wallet_month or this, first), this), first, this
+
+    def show_wallet_month(self, step):
+        month, first, this = self._shown_month()
+        month = min(max(core.shift_month(month, step), first), this)
+        self.wallet_month = None if month == this else month
+        self.refresh(sidebar=False, scroll_top=True)
+
+    def _render_wallet(self):
+        self._render_works()
+        month, first, this = self._shown_month()
+        self.items_box.append(self._wallet_summary(month, first, this))
+        entries = self.store.wallet_entries(self.list_id, month)
+        if not entries:
+            empty = not self.store.wallet_entries(self.list_id)
+            self.items_box.append(Gtk.Label(
+                label=("Add what you spent, like “Lunch 12.50”, or what came in, like “Salary +2000”."
+                       if empty else f"Nothing in {month_label(month)}."),
+                xalign=0, wrap=True, css_classes=["dim-label", "pkg-hint"]))
+            return
+        lb = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        lb.connect("row-activated", lambda _lb, row: self.open_item(row.item_id))
+        for it in entries:
+            lb.append(self._item_row(it, show_list=False))
+        self.items_box.append(lb)
+
+    def _wallet_summary(self, month, first, this):
+        """One month's income, spending and what's left, with arrows to the months before and after."""
+        income, spent = self.store.month_totals(self.list_id, month)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["card", "wallet-summary"])
+        nav = Gtk.Box(spacing=6, margin_start=8, margin_end=8)
+        # Plain click handlers: a button tied to an action ignores its own `sensitive`.
+        for icon, step, can, tip in (("go-previous-symbolic", -1, month > first, "Month Before"),
+                                     (None, 0, False, ""), ("go-next-symbolic", 1, month < this, "Month After")):
+            if not step:
+                nav.append(Gtk.Label(label=month_label(month), hexpand=True, css_classes=["wallet-month"]))
+                continue
+            b = Gtk.Button(icon_name=icon, css_classes=["flat", "circular"], sensitive=can, tooltip_text=tip)
+            b.connect("clicked", lambda _b, n=step: self.show_wallet_month(n))
+            nav.append(b)
+        card.append(nav)
+        figures = Gtk.Box(homogeneous=True)
         for label, value, cls in (("Income", money(income), ["wallet-in"]), ("Spent", money(spent), []),
                                   ("Balance", net_money(income, spent), ["wallet-in"] if income > spent else [])):
             col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             col.append(Gtk.Label(label=value, css_classes=["wallet-figure"] + cls))
             col.append(Gtk.Label(label=label, css_classes=["dim-label", "caption"]))
-            card.append(col)
+            figures.append(col)
+        card.append(figures)
         return card
+
+    def _render_works(self):
+        head = Gtk.Box(spacing=6, css_classes=["section-heading"])
+        head.append(Gtk.Label(label="Works", xalign=0, hexpand=True, css_classes=["heading"]))
+        if self.store.works:
+            per_month = sum(core.monthly_pay(w) for w in self.store.works)
+            head.append(Gtk.Label(label=f"≈ {money(per_month)} a month", css_classes=["dim-label", "month-total"],
+                                  tooltip_text="What your works pay in a month (weekly pay × 52 ÷ 12)"))
+        head.append(Gtk.Button(icon_name="list-add-symbolic", css_classes=["flat", "circular"],
+                               valign=Gtk.Align.CENTER, action_name="win.work-add", tooltip_text="Add a Work…"))
+        self.items_box.append(head)
+        if not self.store.works:
+            self.items_box.append(Gtk.Label(
+                label="Add a job and its weekly or monthly pay goes in as income on each pay day.",
+                xalign=0, wrap=True, css_classes=["dim-label", "pkg-hint"]))
+            return
+        lb = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        lb.connect("row-activated", lambda _lb, row: self.work_dialog(row.work_id))
+        for w in self.store.works:
+            row = Gtk.ListBoxRow(css_classes=["item-row"])
+            row.work_id = w["id"]
+            box = Gtk.Box(spacing=12, margin_top=10, margin_bottom=10, margin_start=16, margin_end=16)
+            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, hexpand=True, valign=Gtk.Align.CENTER)
+            text.append(Gtk.Label(label=w["name"] or "Work", xalign=0, wrap=True,
+                                  wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=["item-title"]))
+            nxt = core.next_pay_day(w)
+            meta = work_schedule(w) + (f" · next {day_label(nxt.isoformat())}" if nxt else "")
+            text.append(Gtk.Label(label=meta, xalign=0, css_classes=["dim-label", "item-meta"]))
+            box.append(text)
+            amt = Gtk.Box(spacing=3, valign=Gtk.Align.CENTER)
+            amt.append(Gtk.Label(label="+" + money(w["amount"]), css_classes=["expense-amount", "wallet-in"]))
+            amt.append(Gtk.Label(label="/ month" if w["every"] == "month" else "/ week",
+                                 css_classes=["dim-label", "work-per"]))
+            box.append(amt)
+            row.set_child(box)
+            lb.append(row)
+        self.items_box.append(lb)
+
+    def work_dialog(self, wid=None):
+        """Add a work, or change or remove one."""
+        w = self.store.get_work(wid) if wid else None
+        if wid and not w:
+            return
+        d = Adw.AlertDialog(heading="Edit Work" if w else "Add a Work",
+                            body="" if w else "Its pay goes into the Wallet as income on each pay day.")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        name = Gtk.Entry(placeholder_text="Name, like “Cafe job”", activates_default=True,
+                         text=w["name"] if w else "")
+        amount = Gtk.Entry(placeholder_text="Pay, like 500", activates_default=True,
+                           input_purpose=Gtk.InputPurpose.NUMBER,
+                           text=f"{w['amount']:.2f}" if w else "")
+        every = Gtk.DropDown.new_from_strings(["Paid weekly", "Paid monthly"])
+        weekday = Gtk.DropDown.new_from_strings([f"on {n}" for n in WEEKDAYS])
+        monthday = Gtk.DropDown.new_from_strings([f"on the {ordinal(n)}" for n in range(1, 32)])
+        today = dt.date.today()
+        monthly = bool(w) and w["every"] == "month"
+        every.set_selected(1 if monthly else 0)
+        weekday.set_selected(int(w["day"]) % 7 if w and not monthly else today.weekday())
+        monthday.set_selected(int(w["day"]) - 1 if monthly else today.day - 1)
+        when = Gtk.Box(spacing=8, homogeneous=True)
+        for x in (every, weekday, monthday):
+            when.append(x)
+
+        def parsed():
+            try:
+                v = float(amount.get_text().replace(",", "").replace("$", "").strip())
+            except ValueError:
+                return None
+            return v if v > 0 else None
+
+        def sync(*_):
+            weekday.set_visible(every.get_selected() == 0)
+            monthday.set_visible(every.get_selected() == 1)
+            d.set_response_enabled("ok", parsed() is not None)
+        every.connect("notify::selected", sync)
+        amount.connect("changed", sync)
+        for x in (name, amount, when):
+            box.append(x)
+        d.set_extra_child(box)
+        d.add_response("cancel", "Cancel")
+        if w:
+            d.add_response("delete", "Delete")
+            d.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        d.add_response("ok", "Save" if w else "Add")
+        d.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        d.set_default_response("ok")
+        d.set_close_response("cancel")
+        sync()
+
+        def done(_d, resp):
+            if resp == "delete":
+                saved = self.store.delete_work(wid)
+                if saved:
+                    self.toast(f"Removed {w['name'] or 'the work'}. Pay already in the Wallet stays.",
+                               lambda: self.store.restore_work(saved))
+                return
+            pay = parsed()
+            if resp != "ok" or pay is None:
+                return
+            m = every.get_selected() == 1
+            fields = dict(name=name.get_text().strip(), amount=pay, every="month" if m else "week",
+                          day=monthday.get_selected() + 1 if m else weekday.get_selected())
+            if w:
+                self.store.update_work(wid, **fields)
+            else:
+                before = len(self.store.items)
+                self.store.add_work(**fields)
+                if len(self.store.items) > before:
+                    self.toast("Today's pay is in")
+        d.connect("response", done)
+        d.present(self)
+        name.grab_focus()
 
     def _expense_row(self, it, lst, show_list):
         row = Gtk.ListBoxRow(css_classes=["item-row"])

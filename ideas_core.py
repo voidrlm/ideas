@@ -47,6 +47,7 @@ ITEM_DEFAULTS = {
     "amount": None,           # Wallet: how much (always positive)
     "income": False,          # Wallet: money that came in rather than money spent
     "spent_on": None,         # Wallet: the day it happened (YYYY-MM-DD); the day it was added if unset
+    "work_id": None,          # Wallet: the work (Store.works) whose pay this is
     # Filled for a to-do fetched from Canvas (ideas_canvas):
     "canvas_id": None,        # "<kind>:<Canvas id>", the same on every fetch
     "canvas_kind": "",        # Assignment, Quiz, Discussion, ...
@@ -103,6 +104,17 @@ PACKAGE_DEFAULTS = {
     "order_state": None,      # pending / transit / out / delayed, as the store sees it
     "order_eta": None,        # YYYY-MM-DD the store promises
     "fetched": None,          # when the store was last read
+}
+
+# A job in the Wallet: its pay goes in as an income entry on every pay day.
+WORK_DEFAULTS = {
+    "name": "",
+    "amount": 0.0,
+    "every": "week",          # week / month
+    "day": 0,                 # pay day: weekday 0-6 (Monday first) for "week", day of the month 1-31 for "month"
+    "start": None,            # YYYY-MM-DD: no pay is put in before this day
+    "paid_through": None,     # YYYY-MM-DD: the last pay day already put in the Wallet
+    "created": None,
 }
 
 STORE_NAMES = {"walmart": "Walmart", "aliexpress": "AliExpress", "amazon": "Amazon"}
@@ -239,6 +251,56 @@ def expense_day(item):
     return item.get("spent_on") or (item.get("created") or now_str())[:10]
 
 
+def pay_days(work, start, end):
+    """The days between start and end (dates, both included) that a work pays on."""
+    out = []
+    if start > end:
+        return out
+    if work.get("every") == "month":
+        y, m = start.year, start.month
+        while (y, m) <= (end.year, end.month):
+            last = (dt.date(y + m // 12, m % 12 + 1, 1) - dt.timedelta(days=1)).day
+            d = dt.date(y, m, min(max(int(work.get("day") or 1), 1), last))   # the 31st is the last day in shorter months
+            if start <= d <= end:
+                out.append(d)
+            y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    else:
+        d = start + dt.timedelta(days=(int(work.get("day") or 0) - start.weekday()) % 7)
+        while d <= end:
+            out.append(d)
+            d += dt.timedelta(days=7)
+    return out
+
+
+def next_pay_day(work, today=None):
+    today = today or dt.date.today()
+    after = max(today, _date(work.get("start")) or today)
+    paid = _date(work.get("paid_through"))
+    if paid and paid >= after:
+        after = paid + dt.timedelta(days=1)
+    days = pay_days(work, after, after + dt.timedelta(days=62))
+    return days[0] if days else None
+
+
+def monthly_pay(work):
+    """About how much a work pays in a month."""
+    amount = work.get("amount") or 0
+    return amount * 52 / 12 if work.get("every") != "month" else amount
+
+
+def _date(iso):
+    try:
+        return dt.date.fromisoformat(iso[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def shift_month(month, n):
+    """"2026-12", -1 -> "2026-11"."""
+    y, m = int(month[:4]), int(month[5:7]) - 1 + n
+    return f"{y + m // 12:04d}-{m % 12 + 1:02d}"
+
+
 # ---------------------------------------------------------------- Claude Code
 
 
@@ -287,6 +349,7 @@ class Store:
         self.lists = []
         self.items = []
         self.packages = []
+        self.works = []
         self.settings = dict(DEFAULT_SETTINGS)
         self._listeners = []
         self.load()
@@ -329,6 +392,7 @@ class Store:
         for key in ("modules_on", "modules_off"):
             self.settings[key] = [k for k in self.settings.get(key) or () if k not in OLD_KINDS]
         self.packages = [dict(PACKAGE_DEFAULTS, **p) for p in data.get("packages", []) if p.get("id")]
+        self.works = [dict(WORK_DEFAULTS, **w) for w in data.get("works", []) if w.get("id")]
         if not self.lists:
             self.lists = [{"id": new_id(), "name": "Ideas", "color": "blue", "folder": None, "kind": None}]
         added = self._ensure_builtin_lists()
@@ -336,7 +400,8 @@ class Store:
         for it in self.items:
             if it["list_id"] not in ids:
                 it["list_id"] = self.lists[0]["id"]
-        if fresh or added or dropped:
+        paid = self.pay_works(save=False)
+        if fresh or added or dropped or paid:
             try:
                 self.save()
             except OSError:
@@ -351,7 +416,7 @@ class Store:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump({"version": 2, "lists": self.lists, "items": self.items, "packages": self.packages,
-                       "settings": self.settings}, f, ensure_ascii=False, indent=1)
+                       "works": self.works, "settings": self.settings}, f, ensure_ascii=False, indent=1)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, self.path)
@@ -839,6 +904,86 @@ class Store:
                          reverse=True)
             out.append((month, its))
         return out
+
+    def wallet_entries(self, list_id, month=None):
+        """The Wallet's entries newest first: all of them, or one month's ("2026-11")."""
+        return [it for m, its in self.wallet_months(list_id) if month is None or m == month for it in its]
+
+    def wallet_first_month(self, list_id):
+        months = [m for m, _its in self.wallet_months(list_id)]
+        return months[-1] if months else dt.date.today().isoformat()[:7]
+
+    # -- works (jobs whose pay goes into the Wallet)
+
+    def wallet_id(self):
+        return next((lst["id"] for lst in self.lists if lst.get("kind") == "wallet"), None)
+
+    def get_work(self, wid):
+        return next((w for w in self.works if w["id"] == wid), None)
+
+    def add_work(self, name, amount, every="week", day=0):
+        today = dt.date.today().isoformat()
+        w = dict(WORK_DEFAULTS, id=new_id(), name=name.strip(), amount=float(amount), every=every, day=int(day),
+                 start=today, created=now_str())
+        self.works.append(w)
+        self.pay_works(save=False)
+        self.changed()
+        return w
+
+    def update_work(self, wid, **changes):
+        """Change a work.  A new pay day or frequency counts from today; pay already put in stays."""
+        w = self.get_work(wid)
+        if not w:
+            return None
+        if "amount" in changes:
+            changes["amount"] = float(changes["amount"])
+        if any(k in changes and changes[k] != w[k] for k in ("every", "day")):
+            w["start"] = dt.date.today().isoformat()
+        w.update(changes)
+        self.pay_works(save=False)
+        self.changed()
+        return w
+
+    def delete_work(self, wid):
+        """Stop a work's pay.  The pay it already put in the Wallet stays there."""
+        w = self.get_work(wid)
+        if not w:
+            return None
+        i = self.works.index(w)
+        self.works.remove(w)
+        self.changed()
+        return i, w
+
+    def restore_work(self, saved):
+        i, w = saved
+        if not self.get_work(w["id"]):
+            self.works.insert(min(i, len(self.works)), w)
+            self.pay_works(save=False)
+            self.changed()
+
+    def pay_works(self, today=None, save=True):
+        """Put each work's pay in the Wallet for every pay day up to today not yet put in.  Returns how many."""
+        today = today or dt.date.today()
+        wallet = self.wallet_id()
+        if not wallet:
+            return 0
+        n = 0
+        for w in self.works:
+            start = _date(w.get("start")) or today
+            paid = _date(w.get("paid_through"))
+            if paid and paid >= start:
+                start = paid + dt.timedelta(days=1)
+            days = pay_days(w, start, today)
+            for d in days:
+                self.items.append(dict(ITEM_DEFAULTS, id=new_id(), title=w["name"] or "Pay", created=now_str(),
+                                       list_id=wallet, amount=w["amount"], income=True, spent_on=d.isoformat(),
+                                       work_id=w["id"]))
+                n += 1
+            if days:
+                w["paid_through"] = days[-1].isoformat()
+        if n and save:
+            self.changed()
+        return n
 
     def wallet_has_password(self):
         return bool(self.settings.get("wallet_lock"))
