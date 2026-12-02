@@ -652,7 +652,7 @@ def in_background(work, done):
 # The built-in lists Preferences can turn off: (kind, title, what it does).
 MODULES = (
     ("shopping", "Shopping", "A shopping list that tracks packages and fetches store orders"),
-    ("wallet", "Wallet", "Income and spending, with this month's balance"),
+    ("wallet", "Wallet", "Income and spending, with your balance"),
     ("canvas", "Canvas", "Your pending Canvas to-dos, each linked to its page in Canvas"),
     ("teams", "Teams", "Your unread Teams chats, read without marking them as read"),
     ("icloud", "iCloud Reminders", "The reminders still to do on your iPhone, by list, with their due dates"),
@@ -1104,14 +1104,14 @@ class MainWindow(Adw.ApplicationWindow):
         self._building = False
 
     def _wallet_count(self, list_id):
-        """The sidebar's figure for the Wallet: this month's balance, or a lock while it's locked."""
+        """The sidebar's figure for the Wallet: the balance, or a lock while it's locked."""
         if self._wallet_locked():
             return Gtk.Image(icon_name="system-lock-screen-symbolic", pixel_size=12, halign=Gtk.Align.END,
                              css_classes=["dim-label"], tooltip_text="Locked")
         income, spent = self.store.month_totals(list_id)
         return Gtk.Label(label=net_money(income, spent) if income or spent else "", xalign=1,
                          css_classes=["sidebar-count"],
-                         tooltip_text=f"This month: {money(income)} in, {money(spent)} spent")
+                         tooltip_text=f"{money(income)} in, {money(spent)} spent")
 
     def _on_sidebar_selected(self, _lb, row):
         if self._building or row is None:
@@ -1644,7 +1644,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.quick_entry.set_placeholder_text(text)
 
     def _wallet_summary(self):
-        """This month's income, spending and what's left, above the Wallet's entries."""
+        """Total income, spending and what's left, above the Wallet's entries."""
         income, spent = self.store.month_totals(self.list_id)
         card = Gtk.Box(css_classes=["card", "wallet-summary"], homogeneous=True)
         for label, value, cls in (("Income", money(income), ["wallet-in"]), ("Spent", money(spent), []),

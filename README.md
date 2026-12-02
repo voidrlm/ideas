@@ -67,7 +67,7 @@ cd ideas && ./install.sh
 - **Send to Claude Code, Codex or OpenRouter.** Link a list to a project folder, pick an agent in the header, and every to-do gets a button that sends it there. [More below](#send-to-claude-code).
 - **Commit and push.** A list whose folder holds a git repository (the folder itself or any subfolder) shows a push button, highlighted when there is work to push. It commits with a generated message and pushes, even across several repositories in one folder.
 - **Shopping, with package tracking.** A built-in Shopping list holds what to buy and the packages on their way. **Fetch All** brings in your Walmart, AliExpress and Amazon orders that haven't arrived yet; or paste a tracking number and it's recognised (OnTrac, UPS, USPS, FedEx, DHL, Amazon). [More below](#shopping-and-packages).
-- **Wallet.** A built-in list of money in and out: type “Lunch 12.50” for spending or “Salary +2000” for income. It shows this month's income, spending and balance above the entries.
+- **Wallet.** A built-in list of money in and out: type “Lunch 12.50” for spending or “Salary +2000” for income. It shows your total income, spending and balance above the entries.
 - **Canvas.** Turn it on in Preferences and your pending Canvas assignments, quizzes and discussions come in as to-dos, soonest due first, each linked to its page in Canvas. Nothing to set up: it uses your Chrome sign-in. [More below](#canvas).
 - **Teams.** Turn it on in Preferences and every Teams chat with unread messages shows up, with what was said, **without being marked as read**, and a **Keep Me Available** switch stops Teams showing you as Away. [More below](#teams).
 - **iCloud Reminders.** Turn it on in Preferences and the reminders still to do on your iPhone come in, grouped by their iCloud list, with due dates. A reminder you complete on your phone is ticked off here. It uses your Chrome sign-in and only reads. [More below](#icloud-reminders).
@@ -160,8 +160,8 @@ Pick **Spent** or **Income** next to the add box, then type what it was and how 
 `$45 groceries`, `Salary 2000`. The last number is the amount. A `+` or `-` in front of it
 (`Refund +30`) picks income or spending whatever the switch says.
 
-The top of the Wallet shows this month's income, spending and balance, with every entry below it,
-newest first; the sidebar shows this month's balance. Open an entry to change its title,
+The top of the Wallet shows your total income, spending and balance, with every entry below it,
+newest first; the sidebar shows the balance. Open an entry to change its title,
 type or amount.
 
 ## Canvas

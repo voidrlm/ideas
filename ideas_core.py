@@ -864,9 +864,9 @@ class Store:
         return hmac.compare_digest(want, got)
 
     def month_totals(self, list_id, month=None):
-        """(income, spent) in one month (this month by default)."""
-        month = month or dt.date.today().isoformat()[:7]
-        mine = [it for it in self.items if it["list_id"] == list_id and expense_day(it)[:7] == month]
+        """(income, spent) of the Wallet: every entry, or only one month's ("2026-11") if given."""
+        mine = [it for it in self.items if it["list_id"] == list_id
+                and (month is None or expense_day(it)[:7] == month)]
         return totals(mine)
 
     # -- packages
