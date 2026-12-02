@@ -71,6 +71,7 @@ ITEM_DEFAULTS = {
 BUILTIN_LISTS = {
     "shopping": {"name": "Shopping", "color": "green"},
     "wallet": {"name": "Wallet", "color": "orange"},
+    "loans": {"name": "Loans", "color": "pink"},
     "canvas": {"name": "Canvas", "color": "red"},
     "teams": {"name": "Teams", "color": "purple"},
     "icloud": {"name": "Reminders", "color": "yellow"},
@@ -441,8 +442,10 @@ class Store:
                 lst["kind"] = kind
                 lst["name"] = spec["name"]
             else:
-                self.lists.append({"id": new_id(), "name": spec["name"], "color": spec["color"], "folder": None,
-                                   "kind": kind})
+                new = {"id": new_id(), "name": spec["name"], "color": spec["color"], "folder": None, "kind": kind}
+                wallet = self.list_of_kind("wallet")        # Loans goes just below the Wallet
+                at = self.lists.index(wallet) + 1 if kind == "loans" and wallet else len(self.lists)
+                self.lists.insert(at, new)
             added = True
         return added
 

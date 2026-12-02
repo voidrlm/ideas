@@ -641,6 +641,7 @@ def in_background(work, done):
 MODULES = (
     ("shopping", "Shopping", "A shopping list that tracks packages and fetches store orders"),
     ("wallet", "Wallet", "Income and spending, with your balance"),
+    ("loans", "Loans", "Money you owe and money owed to you"),
     ("canvas", "Canvas", "Your pending Canvas to-dos, each linked to its page in Canvas"),
     ("teams", "Teams", "Your unread Teams chats, read without marking them as read"),
     ("icloud", "iCloud Reminders", "The reminders still to do on your iPhone, by list, with their due dates"),
@@ -764,6 +765,12 @@ class IdeasApp(Adw.Application):
             title = "Image" if len(images) == 1 else "Images"
         if p["list_name"]:
             list_id = s.list_by_name(p["list_name"])["id"]
+        if s.list_kind(list_id) == "loans":         # "Kashif 250": income here means "to get"
+            title, amount, sign = core.parse_money(title)
+            if amount is None:
+                return None
+            get = income if sign is None else sign
+            return s.add_loan(title[:1].upper() + title[1:] or "Someone", amount, get)
         if s.list_kind(list_id) == "wallet":
             title, amount, sign = core.parse_money(title)
             if amount is None:
@@ -920,7 +927,6 @@ class MainWindow(Adw.ApplicationWindow):
         add("list-push", lambda a, v: self.push_list(v.get_string()), "s")
         add("package-add", lambda *a: self.add_package_dialog())
         add("wallet-lock", lambda *a: self.lock_wallet())
-        add("loan-add", lambda *a: self.loan_dialog())
         add("wallet-password", lambda *a: self.wallet_password_dialog())
         add("wallet-password-remove", lambda *a: self.wallet_password_dialog(remove=True))
         add("orders-fetch", lambda *a: self.fetch_orders())
@@ -1034,6 +1040,7 @@ class MainWindow(Adw.ApplicationWindow):
             # Fixed columns so every row lines up: [dot or icon] name [folder] [push] [count].
             box = Gtk.Box(spacing=10, margin_top=4, margin_bottom=4)
             kind_icon = {"shopping": "ideas-cart-symbolic", "wallet": "ideas-wallet-symbolic",
+                         "loans": "ideas-loans-symbolic",
                          "canvas": "ideas-canvas-symbolic", "teams": "ideas-teams-symbolic",
                          "icloud": "ideas-icloud-symbolic"}.get(lst.get("kind"))
             if kind_icon:
@@ -1044,8 +1051,8 @@ class MainWindow(Adw.ApplicationWindow):
             box.append(lead)
             box.append(Gtk.Label(label=lst["name"], xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END))
 
-            if lst.get("kind") == "wallet" and not lst.get("folder"):
-                box.append(self._wallet_count(lst["id"]))
+            if lst.get("kind") in ("wallet", "loans") and not lst.get("folder"):
+                box.append(self._wallet_count(lst["id"]) if lst["kind"] == "wallet" else self._loans_count())
                 row.set_child(box)
                 self.sidebar_list.append(row)
                 if lst["id"] == self.list_id:
@@ -1101,6 +1108,12 @@ class MainWindow(Adw.ApplicationWindow):
         return Gtk.Label(label=net_money(income, spent) if income or spent else "", xalign=1,
                          css_classes=["sidebar-count"],
                          tooltip_text=f"{money(income)} in, {money(spent)} spent")
+
+    def _loans_count(self):
+        """The sidebar's figure for Loans: what you're owed less what you owe."""
+        get, give = self.store.loan_totals()
+        return Gtk.Label(label=net_money(get, give) if get or give else "", xalign=1, css_classes=["sidebar-count"],
+                         tooltip_text=f"To get {money(get)}, to give {money(give)}")
 
     def _on_sidebar_selected(self, _lb, row):
         if self._building or row is None:
@@ -1281,13 +1294,15 @@ class MainWindow(Adw.ApplicationWindow):
             return
         item = self.app.quick_add(text, self.list_id, self.pending_images, income=self.income_btn.get_active())
         if item is None:
-            self.toast("Add the amount too, like “Salary 2000”" if self.income_btn.get_active()
+            self.toast("Add the amount too, like “Kashif 250”" if kind == "loans" else
+                       "Add the amount too, like “Salary 2000”" if self.income_btn.get_active()
                        else "Add the amount too, like “Lunch 12.50”")
             return
         self._clear_pending(discard=False)
         entry.set_text("")
-        if item["list_id"] != self.list_id:     # "#OtherList" sent it elsewhere
-            self.toast(f"Added to {self.store.get_list(item['list_id'])['name']}")
+        where = item.get("list_id") or self.store.list_of_kind("loans")["id"]    # a loan has no list_id
+        if where != self.list_id:     # "#OtherList" sent it elsewhere
+            self.toast(f"Added to {self.store.get_list(where)['name']}")
 
     # -- pasting and dropping images
 
@@ -1397,11 +1412,19 @@ class MainWindow(Adw.ApplicationWindow):
         kind = None if search else lst.get("kind")
         locked = kind == "wallet" and self._wallet_locked()
         self.quick_box.set_visible(not search and not locked)
-        self.flow_toggle.set_visible(lst.get("kind") == "wallet")
+        self.flow_toggle.set_visible(lst.get("kind") in ("wallet", "loans"))
+        loans = lst.get("kind") == "loans"
+        self.spent_btn.set_label("To Give" if loans else "Spent")
+        self.income_btn.set_label("To Get" if loans else "Income")
+        self.spent_btn.set_tooltip_text("Money you owe" if loans else "Add money you spent")
+        self.income_btn.set_tooltip_text("Money owed to you (or type + before the amount)" if loans
+                                         else "Add money that came in (or type + before the amount)")
         self._sync_placeholder()
 
         menu = Gio.Menu()
-        if lst.get("kind") != "wallet":
+        if lst.get("kind") == "loans":
+            pass
+        elif lst.get("kind") != "wallet":
             menu.append("Show Completed", "win.show-completed")
             menu.append("Clear Completed…", "win.clear-completed")
         else:
@@ -1469,6 +1492,10 @@ class MainWindow(Adw.ApplicationWindow):
         if kind == "wallet":
             self.content_stack.set_visible_child_name("items")
             self._render_wallet()
+            return
+        if kind == "loans":
+            self.content_stack.set_visible_child_name("items")
+            self._render_loans()
             return
         if kind == "canvas":
             self.content_stack.set_visible_child_name("items")
@@ -1612,7 +1639,10 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _sync_placeholder(self):
         lst = self.store.get_list(self.list_id) or {}
-        if lst.get("kind") == "wallet":
+        if lst.get("kind") == "loans":
+            text = ("Add money owed to you, like “Kashif 250”…" if self.income_btn.get_active()
+                    else "Add money you owe, like “Monkey 10”…")
+        elif lst.get("kind") == "wallet":
             text = ("Add income, like “Salary 2000”…" if self.income_btn.get_active()
                     else "Add spending, like “Lunch 12.50”…")
         elif lst.get("kind") == "shopping":
@@ -1621,10 +1651,9 @@ class MainWindow(Adw.ApplicationWindow):
             text = "Add an idea or to-do…  (paste an image with Ctrl+V)"
         self.quick_entry.set_placeholder_text(text)
 
-    # -- the Wallet: loans, then the income, spending and balance of every entry, then the entries
+    # -- the Wallet: the income, spending and balance of every entry, then the entries
 
     def _render_wallet(self):
-        self._render_loans()
         self.items_box.append(self._wallet_summary())
         entries = self.store.wallet_entries(self.list_id)
         if not entries:
@@ -1651,18 +1680,20 @@ class MainWindow(Adw.ApplicationWindow):
         return card
 
     def _render_loans(self):
-        head = Gtk.Box(spacing=6, css_classes=["section-heading"])
-        head.append(Gtk.Label(label="Loans", xalign=0, hexpand=True, css_classes=["heading"]))
+        """The Loans list: what you're owed, what you owe and the difference, then each loan."""
         get, give = self.store.loan_totals()
-        parts = ([f"to get {money(get)}"] if get else []) + ([f"to give {money(give)}"] if give else [])
-        if parts:
-            head.append(Gtk.Label(label=" · ".join(parts).capitalize(), css_classes=["dim-label", "month-total"]))
-        head.append(Gtk.Button(icon_name="list-add-symbolic", css_classes=["flat", "circular"],
-                               valign=Gtk.Align.CENTER, action_name="win.loan-add", tooltip_text="Add a Loan…"))
-        self.items_box.append(head)
+        card = Gtk.Box(css_classes=["card", "wallet-summary"], homogeneous=True)
+        for label, value, cls in (("To Get", money(get), ["wallet-in"]), ("To Give", money(give), []),
+                                  ("Net", net_money(get, give), ["wallet-in"] if get > give else [])):
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            col.append(Gtk.Label(label=value, css_classes=["wallet-figure"] + cls))
+            col.append(Gtk.Label(label=label, css_classes=["dim-label", "caption"]))
+            card.append(col)
+        self.items_box.append(card)
         if not self.store.loans:
-            self.items_box.append(Gtk.Label(label="Keep track of money you owe and money owed to you.",
-                                            xalign=0, wrap=True, css_classes=["dim-label", "pkg-hint"]))
+            self.items_box.append(Gtk.Label(
+                label="Pick To Get or To Give above, then type who and how much, like “Kashif 250”.",
+                xalign=0, wrap=True, css_classes=["dim-label", "pkg-hint"]))
             return
         lb = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
         lb.connect("row-activated", lambda _lb, row: self.loan_dialog(row.loan_id))
@@ -2944,8 +2975,8 @@ class ItemDialog(Adw.Dialog):
         self.amount_row.connect("entry-activated", lambda *_: self.close())
         g.add(self.amount_row)
         # The lists in the sidebar, and the to-do's own list even if its module is off.
-        self.list_choices = [lst for lst in self.store.lists
-                      if self.store.list_shown(lst["id"]) or lst["id"] == item["list_id"]]
+        self.list_choices = [lst for lst in self.store.lists if lst.get("kind") != "loans"
+                      and (self.store.list_shown(lst["id"]) or lst["id"] == item["list_id"])]
         self.list_row = Adw.ComboRow(title="List", model=Gtk.StringList.new([lst["name"] for lst in self.list_choices]),
                                      visible=not self.is_expense)
         ids = [lst["id"] for lst in self.list_choices]
