@@ -97,7 +97,7 @@ def build_css():
     .wallet-in { color: var(--success-color); }
     .wallet-summary { padding: 12px 4px; margin-bottom: 4px; }
     .wallet-figure { font-feature-settings: "tnum"; font-size: 1.35em; font-weight: 800; }
-    .flow-toggle button { padding-left: 12px; padding-right: 12px; }
+    .flow-toggle button { padding-left: 9px; padding-right: 9px; }
     .due-soon { color: var(--accent-color); }
     .fetch-btn { border-radius: 999px; padding: 3px 14px 3px 10px; min-height: 28px; font-weight: 600;
                  color: var(--accent-color); background-color: alpha(var(--accent-bg-color), 0.14); }
@@ -590,7 +590,8 @@ def package_summary(p):
         parts = [p["order_status"]]
         if p.get("order_eta") and not re.search(r"\d", p["order_status"]):     # unless it already says when
             parts.append(f"arriving {track.friendly_date(p['order_eta'])}")
-        return " · ".join(parts), {"delayed": "pkg-delayed", "out": "pkg-out"}.get(p.get("order_state"), "dim-label")
+        return " · ".join(parts), {"delayed": "pkg-delayed", "out": "pkg-out",
+                                   "delivered": "pkg-delivered"}.get(p.get("order_state"), "dim-label")
     if p["carrier"] not in track.LIVE:
         return f"Open on {track.carrier_name(p['carrier'])} to see where it is", "dim-label"
     if p.get("error") and not p.get("state"):
@@ -1227,29 +1228,37 @@ class MainWindow(Adw.ApplicationWindow):
         self.quick_entry = Gtk.Entry(placeholder_text="Add an idea or to-do…  (paste an image with Ctrl+V)",
                                      primary_icon_name="list-add-symbolic", hexpand=True)
         self.quick_entry.connect("activate", self._on_quick_add)
+        self.quick_entry.set_width_chars(6)       # room for the Loans switches beside it
         qbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=12, margin_bottom=6,
                        margin_start=12, margin_end=12)
         self.flow_toggle = Gtk.Box(css_classes=["linked", "flow-toggle"], visible=False)
         self.spent_btn = Gtk.ToggleButton(label="Spent", active=True, tooltip_text="Add money you spent")
         self.income_btn = Gtk.ToggleButton(label="Income", group=self.spent_btn,
                                            tooltip_text="Add money that came in (or type + before the amount)")
-        for b in (self.spent_btn, self.income_btn):
+        # Loans is the Wallet's third tab: it shows your loans in place of the entries.
+        self.loans_btn = Gtk.ToggleButton(label="Loans", group=self.spent_btn,
+                                          tooltip_text="Money you owe and money owed to you")
+        for b in (self.spent_btn, self.income_btn, self.loans_btn):
             self.flow_toggle.append(b)
         self.income_btn.connect("toggled", lambda *_: self._sync_placeholder())
-        # The Wallet's tabs: its money in and out, and loans.
-        self.wallet_tabs = Adw.ToggleGroup(halign=Gtk.Align.CENTER, margin_bottom=10, visible=False)
-        for name, label in (("money", "Wallet"), ("loans", "Loans")):
-            self.wallet_tabs.add(Adw.Toggle(name=name, label=label))
-        self.wallet_tabs.set_active_name("money")
-        self.wallet_tabs.connect("notify::active-name", lambda *_: self.refresh(sidebar=False, scroll_top=True))
-        qbox.append(self.wallet_tabs)
+        self.loans_btn.connect("toggled", lambda *_: self.refresh(sidebar=False, scroll_top=True))
+        # On the Loans tab: which way a new loan goes.
+        self.loan_toggle = Gtk.Box(css_classes=["linked", "flow-toggle"], visible=False)
+        self.get_btn = Gtk.ToggleButton(label="To Get", active=True, tooltip_text="They owe you (or type + before the amount)")
+        self.give_btn = Gtk.ToggleButton(label="To Give", group=self.get_btn,
+                                         tooltip_text="You owe them (or type - before the amount)")
+        for b in (self.get_btn, self.give_btn):
+            self.loan_toggle.append(b)
+        self.get_btn.connect("toggled", lambda *_: self._sync_placeholder())
         entry_row = Gtk.Box(spacing=8)
         entry_row.append(self.flow_toggle)
+        entry_row.append(self.loan_toggle)
         entry_row.append(self.quick_entry)
         qbox.append(entry_row)
         self.pending_box = Gtk.Box(spacing=8, margin_top=6, margin_start=6, visible=False)
         qbox.append(self.pending_box)
-        self.quick_box = Adw.Clamp(maximum_size=720, child=qbox)
+        # The same tightening as the list's clamp, so the add row and the list are always as wide.
+        self.quick_box = Adw.Clamp(maximum_size=720, tightening_threshold=500, child=qbox)
         body.append(self.quick_box)
 
         self.scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
@@ -1257,7 +1266,8 @@ class MainWindow(Adw.ApplicationWindow):
                                  margin_bottom=24, margin_start=12, margin_end=12)
         self.empty = Adw.StatusPage(vexpand=True)
         self.content_stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
-        self.content_stack.add_named(Adw.Clamp(maximum_size=720, child=self.items_box), "items")
+        self.content_stack.add_named(Adw.Clamp(maximum_size=720, tightening_threshold=500, child=self.items_box),
+                                     "items")
         self.content_stack.add_named(self.empty, "empty")
         self.content_stack.add_named(self._build_lock_page(), "locked")
         self.scroller.set_child(self.content_stack)
@@ -1291,7 +1301,7 @@ class MainWindow(Adw.ApplicationWindow):
                 self.toast("Add the amount too, like “Kashif 250”")
                 return
             self.store.add_loan(title[:1].upper() + title[1:] or "Someone", amount,
-                                self.income_btn.get_active() if sign is None else sign)
+                                self.get_btn.get_active() if sign is None else sign)
             self._clear_pending(discard=True)
             entry.set_text("")
             return
@@ -1414,13 +1424,7 @@ class MainWindow(Adw.ApplicationWindow):
         locked = kind == "wallet" and self._wallet_locked()
         self.quick_box.set_visible(not search and not locked)
         self.flow_toggle.set_visible(lst.get("kind") == "wallet")
-        self.wallet_tabs.set_visible(kind == "wallet")
-        loans = self._loans_tab()
-        self.spent_btn.set_label("To Give" if loans else "Spent")
-        self.income_btn.set_label("To Get" if loans else "Income")
-        self.spent_btn.set_tooltip_text("Money you owe" if loans else "Add money you spent")
-        self.income_btn.set_tooltip_text("Money owed to you (or type + before the amount)" if loans
-                                         else "Add money that came in (or type + before the amount)")
+        self.loan_toggle.set_visible(self._loans_tab())
         self._sync_placeholder()
 
         menu = Gio.Menu()
@@ -1636,8 +1640,7 @@ class MainWindow(Adw.ApplicationWindow):
     def _sync_placeholder(self):
         lst = self.store.get_list(self.list_id) or {}
         if self._loans_tab():
-            text = ("Add money owed to you, like “Kashif 250”…" if self.income_btn.get_active()
-                    else "Add money you owe, like “Monkey 10”…")
+            text = "Who owes you, like “Kashif 250”…" if self.get_btn.get_active() else "Who you owe, like “Bob 30”…"
         elif lst.get("kind") == "wallet":
             text = ("Add income, like “Salary 2000”…" if self.income_btn.get_active()
                     else "Add spending, like “Lunch 12.50”…")
@@ -1678,7 +1681,7 @@ class MainWindow(Adw.ApplicationWindow):
     def _loans_tab(self):
         """True while the Wallet shows its Loans tab."""
         return (self.store.list_kind(self.list_id) == "wallet" and not self.search_entry.get_text().strip()
-                and self.wallet_tabs.get_active_name() == "loans")
+                and self.loans_btn.get_active())
 
     def _render_loans(self):
         """The Wallet's Loans tab: what you're owed, what you owe and the difference, then each loan."""
@@ -2131,18 +2134,28 @@ class MainWindow(Adw.ApplicationWindow):
                                valign=Gtk.Align.CENTER, action_name="win.package-add",
                                tooltip_text="Track a Package…"))
         self.items_box.append(head)
-        if not self.store.packages:
+        # On their way first, then what came in the last week; older deliveries aren't shown.
+        shown = [p for p in self.store.packages if self.store.package_shown(p)]
+        coming = [p for p in shown if not self.store.package_done(p)]
+        came = sorted((p for p in shown if self.store.package_done(p)),
+                      key=lambda p: p.get("delivered_at") or p.get("received_at") or "", reverse=True)
+        if not shown:
             self.items_box.append(Gtk.Label(
                 label="Press Fetch All to bring in your Walmart, AliExpress and Amazon orders that are on "
                       "their way, or paste a tracking number above.", xalign=0, wrap=True,
                 css_classes=["dim-label", "pkg-hint"]))
             return
-        lb = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
-        lb.connect("row-activated", lambda _lb, row: self.open_package(row.package_id))
-        packages = sorted(self.store.packages, key=lambda p: self.store.package_done(p))   # stable: newest first
-        for p in packages:
-            lb.append(self._package_row(p))
-        self.items_box.append(lb)
+        for heading, packages in ((None, coming), ("Delivered This Week", came)):
+            if not packages:
+                continue
+            if heading:
+                self.items_box.append(Gtk.Label(label=heading, xalign=0,
+                                                css_classes=["dim-label", "caption-heading", "pkg-hint"]))
+            lb = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+            lb.connect("row-activated", lambda _lb, row: self.open_package(row.package_id))
+            for p in packages:
+                lb.append(self._package_row(p))
+            self.items_box.append(lb)
 
     def _package_row(self, p):
         done = self.store.package_done(p)
@@ -2913,7 +2926,8 @@ class PackageDialog(Adw.Dialog):
             gs.add(orow)
         if p["carrier"] not in track.LIVE:
             received = Adw.SwitchRow(title="Received", active=bool(p.get("received")))
-            received.connect("notify::active", lambda r, _p: self.store.update_package(self.pid, received=r.get_active()))
+            received.connect("notify::active", lambda r, _p: self.store.update_package(
+                self.pid, received=r.get_active(), received_at=dt.date.today().isoformat() if r.get_active() else None))
             gs.add(received)
         for ev in (p.get("events") or [])[1:4]:          # the latest is the status above
             when = " · ".join(x for x in (ev.get("time"), ev.get("where")) if x)

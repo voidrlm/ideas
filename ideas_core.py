@@ -94,6 +94,7 @@ PACKAGE_DEFAULTS = {
     "checked": None,          # when the status was last read
     "error": None,            # why the last check failed
     "received": False,        # ticked off by hand (for carriers whose status Ideas can't read)
+    "received_at": None,      # YYYY-MM-DD it was ticked off
     # Filled by Fetch All (ideas_orders) for an order fetched from a store:
     "store": None,            # walmart / aliexpress / amazon
     "order": "",              # the store's order number
@@ -112,6 +113,8 @@ LOAN_DEFAULTS = {
     "get": False,             # True: they owe you (to get); False: you owe them (to give)
     "created": None,
 }
+
+RECENT_DAYS = 7           # Shopping shows packages delivered this many days ago or less
 
 STORE_NAMES = {"walmart": "Walmart", "aliexpress": "AliExpress", "amazon": "Amazon"}
 
@@ -975,6 +978,19 @@ class Store:
     def package_done(self, p):
         return p.get("state") == "delivered" or bool(p.get("received"))
 
+    def package_shown(self, p, today=None):
+        """Shopping shows packages on their way, and those delivered (or ticked Received) in the last week."""
+        if not self.package_done(p):
+            return True
+        day = p.get("delivered_at") or p.get("received_at")
+        if not day:
+            return True           # no day to go by: kept until you clear it
+        today = today or dt.date.today()
+        try:
+            return dt.date.fromisoformat(day[:10]) >= today - dt.timedelta(days=RECENT_DAYS)
+        except ValueError:
+            return True
+
     def delete_package(self, pid):
         p = self.get_package(pid)
         if not p:
@@ -1028,10 +1044,14 @@ class Store:
                                       status="", detail="", where="", eta=None, delivered_at=None, events=[],
                                       checked=None, error=None)
                     p.update(fields)
+                    if o.get("state") == "delivered":
+                        p.update(state="delivered", delivered_at=o.get("delivered") or p.get("delivered_at"))
                     out["updated"].append(p)
                 else:
                     p = dict(PACKAGE_DEFAULTS, id=new_id(), number=n, name=name, created=when,
                              carrier=order_carrier(n, o.get("service")), events=[], **fields)
+                    if o.get("state") == "delivered":
+                        p.update(state="delivered", delivered_at=o.get("delivered"))
                     self.packages.insert(0, p)
                     out["added"].append(p)
                 seen.add(p["id"])

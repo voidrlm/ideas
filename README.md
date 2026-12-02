@@ -135,13 +135,15 @@ carrier is worked out from the number, and you can change it.
 - **OnTrac** (including LaserShip numbers): Ideas reads the status from OnTrac itself when you press the refresh button beside **Packages**. It shows where the package is and when it's due, and says when it's out for delivery, delayed or delivered.
 - **UPS, USPS, FedEx, DHL and Amazon** don't publish tracking without an account, so their packages open on the carrier's website. Tick them off as **Received** when they arrive.
 
-**Clear Delivered Packages** in the list menu removes the ones that have arrived.
+Packages that arrived in the last week stay in view under **Delivered This Week**; older ones are
+no longer shown. **Clear Delivered Packages** in the list menu removes the ones that have arrived.
 
 ### Fetch All: your orders from Walmart, AliExpress and Amazon
 
 Press **Fetch All** beside **Packages**. Ideas reads every order that hasn't been delivered yet and
 lists it with what's in it, the store's own status and arrival date, and its tracking number once
-it has one. An order fetched earlier that has since been delivered (or cancelled) is removed.
+it has one. Walmart and Amazon orders delivered in the last week come in too, under **Delivered This
+Week**. An order that's older than that, or cancelled, is removed.
 
 - **No passwords in Ideas.** It uses the sign-ins of your Google Chrome: the cookies of the Chrome
   profile that is signed in to the stores are copied into a private profile of its own
@@ -166,7 +168,7 @@ newest first; the sidebar shows the balance. Open an entry to change its title, 
 
 ## Loans
 
-Loans is the Wallet's second tab (**Wallet | Loans** above the add box). Pick **To Get** (they owe you) or **To Give**
+Loans is the third button on the Wallet's switch (**Spent | Income | Loans**). Pick **To Get** (they owe you) or **To Give**
 (you owe them) and type who and how much, like `Kashif 250`; a `+` or `-` in front of the amount picks
 for you. The top shows what you're owed, what you owe and the difference.
 Click a loan to change the amount after a part is paid, or to mark it **Paid Back**. Loans don't count

@@ -278,6 +278,44 @@ def parse_eta(text, today=None):
     return None
 
 
+RECENT_DAYS = 7       # orders delivered this many days ago or less are read too, to show as delivered
+
+
+def parse_past_day(text, today=None):
+    """The day in 'Delivered November 30', 'Delivered yesterday', 'Delivered Monday' -> YYYY-MM-DD (in the past)."""
+    if not text:
+        return None
+    today = today or dt.date.today()
+    t = str(text).lower()
+    m = re.match(r"(\d{4}-\d{2}-\d{2})", t)
+    if m:
+        return m.group(1)
+    if "today" in t:
+        return today.isoformat()
+    if "yesterday" in t:
+        return (today - dt.timedelta(days=1)).isoformat()
+    m = re.search(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})\b", t)
+    if m:
+        try:
+            d = dt.date(today.year, MONTHS[m.group(1)], int(m.group(2)))
+        except ValueError:
+            return None
+        return (d.replace(year=d.year - 1) if d > today else d).isoformat()
+    for i, name in enumerate(WEEKDAYS):
+        if re.search(rf"\b{name}\b", t):
+            return (today - dt.timedelta(days=(today.weekday() - i) % 7)).isoformat()
+    return None
+
+
+def recent(day, today=None):
+    """True if day (YYYY-MM-DD) is within the last RECENT_DAYS days."""
+    today = today or dt.date.today()
+    try:
+        return dt.date.fromisoformat(day) >= today - dt.timedelta(days=RECENT_DAYS)
+    except (TypeError, ValueError):
+        return False
+
+
 def _signed_out(url):
     return bool(re.search(r"/(ap/signin|account/login|login\.htm|passport)|login\.aliexpress", url))
 
@@ -305,10 +343,18 @@ def walmart_orders(data):
         for g in o.get("groups") or []:
             st = g.get("status") or {}
             kind = (st.get("statusType") or "").upper()
-            if kind in WALMART_DONE or g.get("deliveredDate") or o.get("isInStore"):
+            message = _walmart_text(st.get("message"))
+            delivered = None
+            if (kind == "DELIVERED" or g.get("deliveredDate")) and not o.get("isInStore"):
+                when = g.get("deliveredDate")
+                if isinstance(when, (int, float)):          # milliseconds since 1970
+                    when = dt.datetime.fromtimestamp(when / 1000).date().isoformat()
+                delivered = parse_past_day(when) or parse_past_day(message)
+                if not recent(delivered):                   # delivered a while ago (or no day to go by)
+                    continue
+            elif kind in WALMART_DONE or o.get("isInStore"):
                 continue
             ship = g.get("shipment") or {}
-            message = _walmart_text(st.get("message"))
             out.append({
                 "store": "walmart",
                 "order": o.get("displayId") or o.get("id"),
@@ -316,8 +362,9 @@ def walmart_orders(data):
                        + (f"?groupId={g['groupId']}" if g.get("groupId") else ""),
                 "items": [i.get("name") for i in g.get("items") or [] if i.get("name")],
                 "status": message or (kind.replace("_", " ").capitalize()),
-                "state": WALMART_STATE.get(kind, "transit"),
-                "eta": parse_eta(message),
+                "state": "delivered" if delivered else WALMART_STATE.get(kind, "transit"),
+                "delivered": delivered,
+                "eta": None if delivered else parse_eta(message),
                 "tracking": (ship.get("trackingNumber") or "").strip(),
                 "tracking_url": ship.get("trackingUrl") or "",
             })
@@ -492,6 +539,14 @@ async def fetch_amazon(ctx):
     out = []
     for c in cards:
         status = c.get("status") or ""
+        delivered = parse_past_day(status) if status.lower().startswith("delivered") else None
+        if delivered and recent(delivered):
+            out.append({"store": "amazon", "order": c.get("order") or "",
+                        "url": f"https://www.amazon.com/gp/your-account/order-details?orderID={c['order']}"
+                               if c.get("order") else "https://www.amazon.com/gp/css/order-history",
+                        "items": c.get("items") or [], "status": status, "state": "delivered",
+                        "delivered": delivered, "eta": None, "tracking": "", "tracking_url": c.get("track") or ""})
+            continue
         if not status or any(w in status.lower() for w in AMAZON_DONE):
             continue
         o = {"store": "amazon", "order": c.get("order") or "",
