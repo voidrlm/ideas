@@ -117,6 +117,14 @@ WORK_DEFAULTS = {
     "created": None,
 }
 
+# Money lent or borrowed, kept in the Wallet until it's paid back.
+LOAN_DEFAULTS = {
+    "name": "",               # who
+    "amount": 0.0,
+    "get": False,             # True: they owe you (to get); False: you owe them (to give)
+    "created": None,
+}
+
 STORE_NAMES = {"walmart": "Walmart", "aliexpress": "AliExpress", "amazon": "Amazon"}
 
 # Left over from readers that were removed (the old Teams reader, Marketplace, Instagram): dropped when the
@@ -350,6 +358,7 @@ class Store:
         self.items = []
         self.packages = []
         self.works = []
+        self.loans = []
         self.settings = dict(DEFAULT_SETTINGS)
         self._listeners = []
         self.load()
@@ -393,6 +402,7 @@ class Store:
             self.settings[key] = [k for k in self.settings.get(key) or () if k not in OLD_KINDS]
         self.packages = [dict(PACKAGE_DEFAULTS, **p) for p in data.get("packages", []) if p.get("id")]
         self.works = [dict(WORK_DEFAULTS, **w) for w in data.get("works", []) if w.get("id")]
+        self.loans = [dict(LOAN_DEFAULTS, **x) for x in data.get("loans", []) if x.get("id")]
         if not self.lists:
             self.lists = [{"id": new_id(), "name": "Ideas", "color": "blue", "folder": None, "kind": None}]
         added = self._ensure_builtin_lists()
@@ -416,7 +426,7 @@ class Store:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump({"version": 2, "lists": self.lists, "items": self.items, "packages": self.packages,
-                       "works": self.works, "settings": self.settings}, f, ensure_ascii=False, indent=1)
+                       "works": self.works, "loans": self.loans, "settings": self.settings}, f, ensure_ascii=False, indent=1)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, self.path)
@@ -984,6 +994,47 @@ class Store:
         if n and save:
             self.changed()
         return n
+
+    # -- loans (money to give back or to get back)
+
+    def get_loan(self, lid):
+        return next((x for x in self.loans if x["id"] == lid), None)
+
+    def add_loan(self, name, amount, get=False):
+        x = dict(LOAN_DEFAULTS, id=new_id(), name=name.strip(), amount=float(amount), get=bool(get),
+                 created=now_str())
+        self.loans.append(x)
+        self.changed()
+        return x
+
+    def update_loan(self, lid, **changes):
+        x = self.get_loan(lid)
+        if x:
+            if "amount" in changes:
+                changes["amount"] = float(changes["amount"])
+            x.update(changes)
+            self.changed()
+        return x
+
+    def delete_loan(self, lid):
+        x = self.get_loan(lid)
+        if not x:
+            return None
+        i = self.loans.index(x)
+        self.loans.remove(x)
+        self.changed()
+        return i, x
+
+    def restore_loan(self, saved):
+        i, x = saved
+        if not self.get_loan(x["id"]):
+            self.loans.insert(min(i, len(self.loans)), x)
+            self.changed()
+
+    def loan_totals(self):
+        """(to get, to give)."""
+        return (sum(x["amount"] for x in self.loans if x["get"]),
+                sum(x["amount"] for x in self.loans if not x["get"]))
 
     def wallet_has_password(self):
         return bool(self.settings.get("wallet_lock"))

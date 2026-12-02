@@ -950,6 +950,7 @@ class MainWindow(Adw.ApplicationWindow):
         add("wallet-lock", lambda *a: self.lock_wallet())
         add("work-add", lambda *a: self.work_dialog())
         add("work-open", lambda a, v: self.work_dialog(v.get_string()), "s")
+        add("loan-add", lambda *a: self.loan_dialog())
         add("wallet-password", lambda *a: self.wallet_password_dialog())
         add("wallet-password-remove", lambda *a: self.wallet_password_dialog(remove=True))
         add("orders-fetch", lambda *a: self.fetch_orders())
@@ -1669,6 +1670,7 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _render_wallet(self):
         self._render_works()
+        self._render_loans()
         month, first, this = self._shown_month()
         self.items_box.append(self._wallet_summary(month, first, this))
         entries = self.store.wallet_entries(self.list_id, month)
@@ -1746,6 +1748,95 @@ class MainWindow(Adw.ApplicationWindow):
             row.set_child(box)
             lb.append(row)
         self.items_box.append(lb)
+
+    def _render_loans(self):
+        head = Gtk.Box(spacing=6, css_classes=["section-heading"])
+        head.append(Gtk.Label(label="Loans", xalign=0, hexpand=True, css_classes=["heading"]))
+        get, give = self.store.loan_totals()
+        parts = ([f"to get {money(get)}"] if get else []) + ([f"to give {money(give)}"] if give else [])
+        if parts:
+            head.append(Gtk.Label(label=" · ".join(parts).capitalize(), css_classes=["dim-label", "month-total"]))
+        head.append(Gtk.Button(icon_name="list-add-symbolic", css_classes=["flat", "circular"],
+                               valign=Gtk.Align.CENTER, action_name="win.loan-add", tooltip_text="Add a Loan…"))
+        self.items_box.append(head)
+        if not self.store.loans:
+            self.items_box.append(Gtk.Label(label="Keep track of money you owe and money owed to you.",
+                                            xalign=0, wrap=True, css_classes=["dim-label", "pkg-hint"]))
+            return
+        lb = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        lb.connect("row-activated", lambda _lb, row: self.loan_dialog(row.loan_id))
+        # Money to get first, then money to give; the biggest first in each.
+        for x in sorted(self.store.loans, key=lambda x: (not x["get"], -x["amount"])):
+            row = Gtk.ListBoxRow(css_classes=["item-row"])
+            row.loan_id = x["id"]
+            box = Gtk.Box(spacing=12, margin_top=10, margin_bottom=10, margin_start=16, margin_end=16)
+            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, hexpand=True, valign=Gtk.Align.CENTER)
+            text.append(Gtk.Label(label=x["name"] or "Someone", xalign=0, wrap=True,
+                                  wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=["item-title"]))
+            since = day_label((x.get("created") or "")[:10])
+            since = since.lower() if since in ("Today", "Yesterday") else since
+            text.append(Gtk.Label(label=("Owes you" if x["get"] else "You owe") + (f" · since {since}" if since else ""),
+                                  xalign=0, css_classes=["dim-label", "item-meta"]))
+            box.append(text)
+            box.append(Gtk.Label(label=signed_money(x["amount"], x["get"]), valign=Gtk.Align.CENTER,
+                                 tooltip_text="To get" if x["get"] else "To give",
+                                 css_classes=["expense-amount"] + (["wallet-in"] if x["get"] else [])))
+            row.set_child(box)
+            lb.append(row)
+        self.items_box.append(lb)
+
+    def loan_dialog(self, lid=None):
+        """Add a loan, or change one or mark it paid back."""
+        x = self.store.get_loan(lid) if lid else None
+        if lid and not x:
+            return
+        d = Adw.AlertDialog(heading="Edit Loan" if x else "Add a Loan")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        name = Gtk.Entry(placeholder_text="Who, like “Monkey”", activates_default=True, text=x["name"] if x else "")
+        amount = Gtk.Entry(placeholder_text="Amount, like 50", activates_default=True,
+                           input_purpose=Gtk.InputPurpose.NUMBER, text=f"{x['amount']:.2f}" if x else "")
+        way = Gtk.DropDown.new_from_strings(["I owe them (to give)", "They owe me (to get)"])
+        way.set_selected(1 if x and x["get"] else 0)
+        for w in (name, amount, way):
+            box.append(w)
+
+        def parsed():
+            try:
+                v = float(amount.get_text().replace(",", "").replace("$", "").strip())
+            except ValueError:
+                return None
+            return v if v > 0 else None
+
+        amount.connect("changed", lambda *_: d.set_response_enabled("ok", parsed() is not None))
+        d.set_extra_child(box)
+        d.add_response("cancel", "Cancel")
+        if x:
+            d.add_response("paid", "Paid Back")
+        d.add_response("ok", "Save" if x else "Add")
+        d.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        d.set_default_response("ok")
+        d.set_close_response("cancel")
+        d.set_response_enabled("ok", parsed() is not None)
+
+        def done(_d, resp):
+            if resp == "paid":
+                saved = self.store.delete_loan(lid)
+                if saved:
+                    who = x["name"] or "Someone"
+                    self.toast(f"{who} paid you back" if x["get"] else f"Paid {who} back",
+                               lambda: self.store.restore_loan(saved))
+                return
+            pay = parsed()
+            if resp != "ok" or pay is None:
+                return
+            fields = dict(name=name.get_text().strip(), amount=pay, get=way.get_selected() == 1)
+            if x:
+                self.store.update_loan(lid, **fields)
+            else:
+                self.store.add_loan(**fields)
+        d.connect("response", done)
+        d.present(self)
+        name.grab_focus()
 
     def work_dialog(self, wid=None):
         """Add a work, or change or remove one."""

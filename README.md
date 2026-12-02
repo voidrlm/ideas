@@ -67,7 +67,7 @@ cd ideas && ./install.sh
 - **Send to Claude Code, Codex or OpenRouter.** Link a list to a project folder, pick an agent in the header, and every to-do gets a button that sends it there. [More below](#send-to-claude-code).
 - **Commit and push.** A list whose folder holds a git repository (the folder itself or any subfolder) shows a push button, highlighted when there is work to push. It commits with a generated message and pushes, even across several repositories in one folder.
 - **Shopping, with package tracking.** A built-in Shopping list holds what to buy and the packages on their way. **Fetch All** brings in your Walmart, AliExpress and Amazon orders that haven't arrived yet; or paste a tracking number and it's recognised (OnTrac, UPS, USPS, FedEx, DHL, Amazon). [More below](#shopping-and-packages).
-- **Wallet.** A built-in list of money in and out: type “Lunch 12.50” for spending or “Salary +2000” for income. Add your works (jobs) with their weekly or monthly pay, and each pay day it goes in as income. Each month shows its own income, spending and balance.
+- **Wallet.** A built-in list of money in and out: type “Lunch 12.50” for spending or “Salary +2000” for income. Add your works (jobs) with their weekly or monthly pay, and each pay day it goes in as income. Keep track of loans, money you owe and money owed to you. Each month shows its own income, spending and balance.
 - **Canvas.** Turn it on in Preferences and your pending Canvas assignments, quizzes and discussions come in as to-dos, soonest due first, each linked to its page in Canvas. Nothing to set up: it uses your Chrome sign-in. [More below](#canvas).
 - **Teams.** Turn it on in Preferences and every Teams chat with unread messages shows up, with what was said, **without being marked as read**, and a **Keep Me Available** switch stops Teams showing you as Away. [More below](#teams).
 - **iCloud Reminders.** Turn it on in Preferences and the reminders still to do on your iPhone come in, grouped by their iCloud list, with due dates. A reminder you complete on your phone is ticked off here. It uses your Chrome sign-in and only reads. [More below](#icloud-reminders).
@@ -164,6 +164,9 @@ Pick **Spent** or **Income** next to the add box, then type what it was and how 
 it's paid weekly (on which weekday) or monthly (on which day; the 31st means the last day of shorter
 months). On every pay day from then on its pay goes into the Wallet as income. Changing or deleting a
 work leaves the pay it already put in.
+
+**Loans** come next: who owes you (to get) and whom you owe (to give), with the totals of each. Click
+one to change the amount after a part is paid, or to mark it **Paid Back**.
 
 Below them, one month at a time: its income, spending and balance, and its entries newest first. The
 arrows go back through earlier months. The sidebar shows the balance of every month together. Open an entry to change its title,
