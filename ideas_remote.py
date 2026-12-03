@@ -653,9 +653,26 @@ def read_chat(session_id, since=0, before=0):
 
 
 WORKING = re.compile(r"esc to interrupt|esc to cancel|ctrl\+c to interrupt", re.I)
-ASKING = re.compile(r"do you want to|would you like to|allow command|approve|\(y/n\)|\[y/n\]|press enter to "
+ASKING = re.compile(r"do you want to|would you like to|allow command|\bapprove\b|\(y/n\)|\[y/n\]|press enter to "
                     r"confirm|yes, (?:proceed|and)|❯ 1\.", re.I)
+CHOICE = re.compile(r"^\s*❯ 1\. ", re.M)        # the first answer of a question Claude Code is showing
 ANSI = re.compile(r"\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def session_state(s, plain):
+    """What the session is doing.  Claude Code says so itself, and that's what counts: its screen is full
+    of its own writing, and an answer about "the approver" once read as a request for approval.  The
+    screen is read for the agents that don't say."""
+    if not s["ended"] and s.get("pid"):
+        info = chat.session_info(s["pid"])
+        if info.get("status"):
+            said = chat.state(info)
+            # Busy, with a numbered choice up and no spinner: it stopped to ask, whatever it reports.
+            lines = [ln for ln in plain.splitlines() if ln.strip()]
+            if said == "working" and CHOICE.search("\n".join(lines[-14:])) and not WORKING.search("\n".join(lines[-8:])):
+                return "asking"
+            return said
+    return screen_state(plain, s["ended"])
 
 
 def screen_state(plain, ended):
@@ -681,7 +698,7 @@ def read_screen(session_id, history=400, s=None):
         lines.pop()
     text = "\n".join(lines)
     plain = ANSI.sub("", text)
-    return {"text": text, "state": screen_state(plain, s["ended"]), "cols": s["cols"], "rows": s["rows"],
+    return {"text": text, "state": session_state(s, plain), "cols": s["cols"], "rows": s["rows"],
             "hash": hashlib.sha1(text.encode()).hexdigest()[:16], "session": _public(s)}
 
 
