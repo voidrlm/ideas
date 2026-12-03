@@ -1,12 +1,12 @@
 // Ideas Remote: the page your phone opens.  Lists the coding agents on your computer, shows one's
-// screen as it changes, and types into it.  Talks only to the computer that served it.  Who this phone
-// is isn't kept here: the phone proves it with its own certificate, installed in its key store when it
-// was linked, which this page (or anything else) can't read or copy.
+// screen as it changes, and types into it.  Talks only to the computer that served it.  The phone's own
+// key (from linking, like WhatsApp Web) is kept in this page's storage and sent with every request.
 'use strict';
 
 const $ = (sel) => document.querySelector(sel);
 const FIT_STORE = 'ideas-remote-fit';
-const LINK_STORE = 'ideas-remote-link';     // a link in progress: {id, secret}, until the certificate is in
+const LINK_STORE = 'ideas-remote-link';     // a link in progress: {id, secret}, until it's allowed
+const KEY_STORE = 'ideas-remote-key';       // this phone's key, once linked
 const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex', openrouter: 'OpenRouter', opencode: 'OpenCode', shell: 'Shell' };
 const AGENT_LETTER = { claude: 'C', codex: 'X', openrouter: 'R', opencode: 'O', shell: '$' };
 const STATE_TEXT = { working: 'Working', asking: 'Needs you', idle: 'Your turn', ended: 'Ended', outside: 'Not in tmux' };
@@ -32,10 +32,10 @@ let cols = 80;
 class Unlinked extends Error {}
 
 async function api(path, body) {
-  const opts = { cache: 'no-store', credentials: 'same-origin' };
+  const opts = { cache: 'no-store', headers: { Authorization: 'Bearer ' + (store(KEY_STORE) || '') } };
   if (body !== undefined) {
     opts.method = 'POST';
-    opts.headers = { 'Content-Type': 'application/json' };
+    opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
   }
   let r;
@@ -53,11 +53,11 @@ async function api(path, body) {
 function unlinked(message) {
   linked = false;
   stopTimers();
+  store(KEY_STORE, null);
   show('pair');
-  $('#install').hidden = true;
   $('#pair-title').textContent = 'Ideas Remote';
   $('#pair-text').textContent = message ||
-    'This phone isn’t linked, or its certificate isn’t installed. On your computer, open Ideas → Remote Access and scan the code.';
+    'This phone isn’t linked. On your computer, open Ideas → Remote Access and scan the code.';
 }
 
 function deviceName() {
@@ -72,7 +72,7 @@ function deviceName() {
   return browser ? `${dev} · ${browser}` : dev;
 }
 
-// Linking: ask (with the code from the QR), wait for you to allow it in Ideas, then install the certificate.
+// Linking: ask (with the code from the QR), wait for you to allow it in Ideas, and that's it.
 async function askToLink(code) {
   show('pair');
   $('#pair-title').textContent = 'Linking this phone';
@@ -113,56 +113,37 @@ async function waitForApproval(id, secret) {
   }
   $('#pair-spin').hidden = true;
   if (j.status === 'approved') {
-    showInstall(id, secret, j.open);
+    // The key this phone got when it asked is its key from now on.  The address in the QR code may only
+    // work at home: move to the one that works from anywhere, if there is one, taking the key along after
+    // the "#" (never sent anywhere; that page keeps it and wipes it from the address).
+    store(LINK_STORE, null, sessionStorage);
+    if (j.open && j.open !== location.origin) {
+      location.replace(`${j.open}/#k=${encodeURIComponent(secret)}`);
+      return;
+    }
+    store(KEY_STORE, secret);
+    checkLinked(true);
     return;
   }
   store(LINK_STORE, null, sessionStorage);
-  if (j.status !== 'denied') {       // finished or expired: does this phone's certificate work already?
-    $('#pair-title').textContent = 'Ideas Remote';
-    unlinked('That request is over. If this phone isn’t linked yet, scan the code again.');
-    checkLinked();
+  if (j.status !== 'denied') {       // finished or expired: is this phone linked already?
+    if (store(KEY_STORE)) checkLinked();
+    else unlinked('That request is over. Scan the code in Ideas again.');
     return;
   }
   $('#pair-title').textContent = 'Not linked';
   $('#pair-text').textContent = 'It was refused on your computer.';
 }
 
-function showInstall(id, secret, openUrl) {
-  $('#pair-title').textContent = 'Install the certificate';
-  $('#pair-text').textContent = 'Allowed. One more step: this phone gets a certificate of its own, which it shows your computer every time it connects.';
-  const ios = /iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
-  $('#install-how').textContent = ios
-    ? 'Allow the download, then open Settings: tap “Profile Downloaded” at the top, then Install.'
-    : 'Open the downloaded file (or Settings → Security → Install a certificate → VPN & app user certificate) and name it Ideas.';
-  const link = $('#cert-link');
-  link.href = `api/link/cert?id=${encodeURIComponent(id)}&s=${encodeURIComponent(secret)}`;
-  link.onclick = () => setTimeout(() => { link.textContent = 'Downloaded'; link.classList.remove('accent'); }, 300);
-  $('#installed-btn').onclick = () => {
-    store(LINK_STORE, null, sessionStorage);
-    // A new connection presents the certificate.  The address in the QR code may only work at home: from
-    // here on use the one that works from anywhere, if there is one.
-    const target = openUrl && openUrl !== location.origin ? openUrl + '/' : location.pathname + '?linked=' + Date.now();
-    location.replace(target);
-  };
-  $('#install').hidden = false;
-}
-
-async function checkLinked() {
+async function checkLinked(justLinked) {
+  if (!store(KEY_STORE)) { unlinked(); return; }
   try {
     const me = await api('api/me');
     linked = true;
-    if (new URLSearchParams(location.search).has('linked')) {
-      history.replaceState(null, '', location.pathname);
-      toast(`Linked to ${me.host}. Add this page to your Home Screen.`);
-    }
+    if (justLinked) toast(`Linked to ${me.host}. Add this page to your Home Screen.`);
     openList();
   } catch (e) {
-    if (e instanceof Unlinked) {
-      if (new URLSearchParams(location.search).has('linked')) {
-        unlinked('The certificate isn’t being used yet. Close the browser completely, then open this page again. If it still doesn’t work, link again.');
-      }
-      return;
-    }
+    if (e instanceof Unlinked) return;
     show('pair');
     $('#pair-text').textContent = e.message;
   }
@@ -536,7 +517,7 @@ function listMenu() {
     ['Unlink This Phone', async () => {
       if (!confirm('Unlink this phone? You’ll need to scan the code in Ideas again to use it.')) return;
       try { await api('api/unlink', {}); } catch (e) { /* unlinked either way */ }
-      unlinked('This phone was unlinked. You can also remove its certificate in the phone’s settings.');
+      unlinked('This phone was unlinked.');
     }, 'danger'],
   ]);
 }
@@ -618,9 +599,15 @@ function wire() {
 
 function start() {
   wire();
-  const code = new URLSearchParams(location.hash.slice(1)).get('p');
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const code = hash.get('p');
   const pending = JSON.parse(store(LINK_STORE, undefined, sessionStorage) || 'null');
-  if (code) {
+  if (hash.get('k')) {                                         // just linked, moved here from the QR's address
+    store(KEY_STORE, hash.get('k'));
+    history.replaceState(null, '', location.pathname);
+    show('pair');
+    checkLinked(true);
+  } else if (code) {
     history.replaceState(null, '', location.pathname);       // the code works once; don't keep it around
     askToLink(code);
   } else if (pending && pending.id) {

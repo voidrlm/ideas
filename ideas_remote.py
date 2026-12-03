@@ -23,15 +23,12 @@ forward the port yourself and enter your public address or a dynamic DNS name.  
 that comes over IPv6 counts as on your network (its address is in your Wi-Fi's prefix).  "Same Wi-Fi
 only" uses the local address only.
 
-Who can use it.  Only linked devices, each with a certificate of its own.  This computer keeps a small
-certificate authority (ensure_device_ca) and signs one certificate per phone; the phone keeps its key in
-its key store.  Every connection's certificate is checked in the TLS handshake (TLS 1.3 only): from the
-internet nothing without a linked phone's certificate gets past it, except while you're linking a phone
-(linking_open), and each request is matched to a device still linked here, so unlinking takes effect at
-once.  Linking works only while the Link a Device dialog is open in Ideas, with a one-time code from the
-QR code (after the "#", which browsers never send) and only once you press Allow in Ideas, which shows
-the password that unlocks the phone's certificate file.  From your own network or, over IPv6, from
-mobile data too.  What linked devices do is written to audit.log.
+Who can use it.  Only linked devices, like WhatsApp Web.  Linking: scan the QR code (its one-time code sits
+after the "#", which browsers never send; it works for PAIR_SECONDS, only while the Link a Device dialog is
+open), then press Allow in Ideas.  The phone keeps the random key it got when it asked (192 bits, stored
+only hashed here) in its browser and sends it with every request (Authorization header, so no other
+website can make the phone's browser send it); each request is matched to a device still linked here,
+so unlinking takes effect at once.  Everything goes over TLS 1.3.  What linked devices do is written to audit.log.
 
 The app runs the service as the systemd user unit ideas-remote, so it keeps going when Ideas is
 closed, until you turn Remote Access off.
@@ -40,10 +37,12 @@ closed, until you turn Remote Access off.
     python3 -I ideas_remote.py             its status, as JSON
 """
 
+import base64
 import contextlib
 import fcntl
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
@@ -52,6 +51,7 @@ import shutil
 import signal
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import threading
@@ -77,7 +77,9 @@ PAIR_SECONDS = 90           # how long a pairing code works
 PORT = 47800                # the port it serves on (another one if that's taken, kept from then on)
 MAX_BODY = 256 * 1024
 
-REACHES = {"anywhere": "Anywhere", "lan": "Same Wi-Fi only"}
+REACHES = {"anywhere": "Anywhere", "cloudflare": "Anywhere, through Cloudflare", "lan": "Same Wi-Fi only"}
+RELAY = os.path.join(REMOTE_DIR, "relay.json")        # your Cloudflare Worker: {"url", "secret"}
+RELAY_TOKEN = secrets.token_hex(16)   # the relay client's requests to this process's own server carry it
 
 
 class Problem(Exception):
@@ -139,13 +141,12 @@ def devices():
 
 
 def unlink(device_id):
-    """Forget a device: its certificate stops working at once."""
+    """Forget a device: its key stops working at once."""
     def change(conf):
         conf["devices"] = [d for d in conf.get("devices") or () if d.get("id") != device_id]
         for r in conf.get("requests") or ():
             if r.get("device") == device_id:
                 r["status"] = "denied"
-                _remove_bundle(r["id"])
     update_config(change)
     audit(None, "", "unlinked", device_id)
 
@@ -153,8 +154,6 @@ def unlink(device_id):
 def unlink_all():
     def change(conf):
         conf["devices"] = []
-        for r in conf.get("requests") or ():
-            _remove_bundle(r["id"])
         conf["requests"] = []
     update_config(change)
     audit(None, "", "unlinked every device")
@@ -175,21 +174,19 @@ def pairing_link(url, code):
     return f"{url.rstrip('/')}/#p={code}"
 
 
-# -- linking a phone: it scans the code (on your Wi-Fi), you allow it in Ideas, it installs its certificate
+# -- linking a phone: it scans the code, you allow it in Ideas, and it's linked
 
-REQUEST_SECONDS = 600       # how long a request waits for you, and an allowed one for its certificate to be taken
-PASSWORD_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+REQUEST_SECONDS = 600       # how long a request waits for you, and an allowed one for the phone to start using it
 
 
 def _prune(conf):
-    """Drop requests that ran out; a device whose certificate was never taken goes with its request."""
+    """Drop requests that ran out; an allowed device that never came to use it goes with its request."""
     now, keep = time.time(), []
     for r in conf.get("requests") or ():
         if r.get("expires", 0) > now and r.get("status") != "done":
             keep.append(r)
             continue
-        _remove_bundle(r.get("id", ""))
-        if r.get("status") == "approved" and not r.get("taken"):
+        if r.get("status") == "approved":
             conf["devices"] = [d for d in conf.get("devices") or () if d.get("id") != r.get("device")]
     conf["requests"] = keep
 
@@ -215,13 +212,11 @@ def request_link(code, name, ip):
 
 
 def link_requests():
-    """For the app: requests waiting for you to allow them, and allowed ones whose certificate isn't taken yet.
-    Each: {"id", "name", "ip", "status" ("pending" / "approved"), "password" (approved: type it on the phone)}."""
+    """For the app: requests waiting for you to allow them, and allowed ones the phone hasn't used yet.
+    Each: {"id", "name", "ip", "status" ("pending" / "approved")}."""
     def change(conf):
         _prune(conf)
-        return [{"id": r["id"], "name": r["name"], "ip": r.get("ip", ""), "status": r["status"],
-                 "password": r.get("password") if r["status"] == "approved" and not r.get("taken") else None,
-                 "taken": bool(r.get("taken"))}
+        return [{"id": r["id"], "name": r["name"], "ip": r.get("ip", ""), "status": r["status"]}
                 for r in conf.get("requests") or ()]
     return update_config(change)
 
@@ -236,51 +231,37 @@ def deny_request(rid):
 
 
 def approve_request(rid):
-    """Allow a request: make the phone's own certificate and register it.  Returns the password that
-    protects the certificate file, to show on this computer only (the phone asks for it when installing)."""
-    req = next((r for r in _read_json(CONFIG).get("requests") or () if r["id"] == rid and r["status"] == "pending"),
-               None)
-    if not req:
-        raise Problem("That request has expired. Scan the code again")
-    password = "-".join("".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(4)) for _ in range(3))
-    device_id = secrets.token_hex(6)
-    bundle, fingerprint = make_device_certificate(device_id, password)
-    path = _bundle_path(rid)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(bundle)
-
+    """Allow a request: the phone that made it is linked, with the key it got when it asked (only its hash
+    is kept here).  The phone notices on its next look and goes straight on."""
     def change(conf):
         for r in conf.get("requests") or ():
-            if r["id"] == rid and r["status"] == "pending":
-                now = time.time()
-                r.update(status="approved", device=device_id, password=password, expires=now + REQUEST_SECONDS)
-                conf.setdefault("devices", []).append({"id": device_id, "name": r["name"], "fp": fingerprint,
+            if r["id"] == rid and r["status"] == "pending" and r.get("expires", 0) > time.time():
+                now, device_id = time.time(), secrets.token_hex(6)
+                r.update(status="approved", device=device_id, expires=now + REQUEST_SECONDS)
+                conf.setdefault("devices", []).append({"id": device_id, "name": r["name"], "key": r["hash"],
                                                        "added": now, "seen": None, "ip": r.get("ip", "")})
-                return True
-        return False
-    if not update_config(change):
-        _remove_bundle(rid)
+                return r
+        return None
+    req = update_config(change)
+    if not req:
         raise Problem("That request has expired. Scan the code again")
     audit(None, req.get("ip", ""), "allowed to link", req["name"])
-    return password
 
 
-_OPEN_CACHE = [0.0, False]
-
-
-def linking_open():
-    """True while a phone may be linked: the Link a Device code is showing in Ideas, or a phone that used it is
-    waiting to be allowed or to take its certificate.  Only then may a phone without a certificate get past
-    the TLS handshake from outside your network; the rest of the time nothing without one does."""
-    if time.time() - _OPEN_CACHE[0] < 1:
-        return _OPEN_CACHE[1]
-    conf, now = _read_json(CONFIG), time.time()
-    is_open = (conf.get("pair") or {}).get("expires", 0) > now or any(
-        r.get("status") in ("pending", "approved") and not r.get("taken") and r.get("expires", 0) > now
-        for r in conf.get("requests") or ())
-    _OPEN_CACHE[:] = [now, is_open]
-    return is_open
+def forget_certificate_devices():
+    """Phones linked with a certificate (before linking needed none) can't get in any more: drop them, so
+    the dialog doesn't list them as linked.  Scanning the code again links them the new way."""
+    def change(conf):
+        old = [d for d in conf.get("devices") or () if not d.get("key")]
+        conf["devices"] = [d for d in conf.get("devices") or () if d.get("key")]
+        conf["requests"] = [r for r in conf.get("requests") or () if "password" not in r]
+        return old
+    if update_config(change):
+        audit(None, "", "unlinked the devices linked with a certificate (scan the code again)")
+    for name in os.listdir(REMOTE_DIR):
+        if name.startswith("device-") and name.endswith(".p12"):
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(REMOTE_DIR, name))
 
 
 def link_state(rid, secret):
@@ -291,39 +272,10 @@ def link_state(rid, secret):
     return "gone"
 
 
-def take_certificate(rid, secret):
-    """The phone's certificate file, once, for the phone that asked.  None if it's not there (any more)."""
-    def change(conf):
-        for r in conf.get("requests") or ():
-            if (r["id"] == rid and r["status"] == "approved" and not r.get("taken")
-                    and r.get("expires", 0) > time.time() and hmac.compare_digest(r.get("hash", ""), _hash(secret))):
-                try:
-                    with open(_bundle_path(rid), "rb") as f:
-                        data = f.read()
-                except OSError:
-                    return None
-                r["taken"] = True
-                _remove_bundle(rid)
-                return data
-        return None
-    return update_config(change)
-
-
-def _bundle_path(rid):
-    return os.path.join(REMOTE_DIR, f"device-{re.sub(r'[^0-9a-f]', '', rid)}.p12")
-
-
-def _remove_bundle(rid):
-    with contextlib.suppress(OSError):
-        os.remove(_bundle_path(rid))
-
-
 # -- certificates (made with openssl)
 
 SERVER_CERT = os.path.join(REMOTE_DIR, "cert.pem")
 SERVER_KEY = os.path.join(REMOTE_DIR, "key.pem")
-DEVICE_CA = os.path.join(REMOTE_DIR, "devices-ca.pem")
-DEVICE_CA_KEY = os.path.join(REMOTE_DIR, "devices-ca.key")
 
 
 def _openssl(args, env=None, what="openssl failed"):
@@ -356,7 +308,7 @@ EC = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"]
 def ensure_certificate():
     """This computer's own certificate, so what the phone and this computer say is encrypted.  Phones
     don't know it, so they warn before opening the page; that's fine, because it isn't what keeps others
-    out: every phone also proves who it is with a certificate of its own (see ensure_device_ca).
+    out: every request also carries a linked phone's own key (see Devices).
     Returns (certificate file, key file, SHA-256 fingerprint "AB:CD:…")."""
     os.makedirs(REMOTE_DIR, mode=0o700, exist_ok=True)
     if not (_still_good(SERVER_CERT) and os.path.exists(SERVER_KEY)):
@@ -365,47 +317,6 @@ def ensure_certificate():
                   "-keyout", SERVER_KEY, "-out", SERVER_CERT], what="Couldn't make a certificate")
     out = _openssl(["x509", "-noout", "-fingerprint", "-sha256", "-in", SERVER_CERT]).decode()
     return SERVER_CERT, SERVER_KEY, out.strip().split("=", 1)[-1]
-
-
-def ensure_device_ca():
-    """The authority that signs each linked phone's certificate.  Its key never leaves this computer."""
-    os.makedirs(REMOTE_DIR, mode=0o700, exist_ok=True)
-    if not (_still_good(DEVICE_CA, 400) and os.path.exists(DEVICE_CA_KEY)):
-        _openssl(["req", "-x509", *EC, "-days", "3650", "-subj", f"/CN=Ideas devices of {socket.gethostname()}"[:64],
-                  "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
-                  "-addext", "keyUsage=critical,keyCertSign,cRLSign",
-                  "-keyout", DEVICE_CA_KEY, "-out", DEVICE_CA], what="Couldn't make the device authority")
-    return DEVICE_CA
-
-
-def make_device_certificate(device_id, password):
-    """A new key and certificate for one phone, packed in a PKCS#12 file locked with `password`.
-    Returns (file contents, SHA-256 of the certificate).  The key exists only in that file: once the
-    phone installs it, it lives in the phone's key store, which doesn't let it out again."""
-    import tempfile
-    ensure_device_ca()
-    tmp = tempfile.mkdtemp(prefix="device-", dir=REMOTE_DIR)
-    key, csr, crt, ext, p12 = (os.path.join(tmp, n) for n in ("key.pem", "csr.pem", "crt.pem", "ext.cnf", "dev.p12"))
-    try:
-        with open(ext, "w") as f:
-            f.write("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
-                    "extendedKeyUsage=clientAuth\n")
-        _openssl(["req", "-new", *EC, "-subj", f"/O=Ideas Remote Access/CN=device {device_id}", "-keyout", key,
-                  "-out", csr], what="Couldn't make the phone's key")
-        _openssl(["x509", "-req", "-in", csr, "-CA", DEVICE_CA, "-CAkey", DEVICE_CA_KEY,
-                  "-set_serial", "0x" + secrets.token_hex(16), "-days", "825", "-sha256", "-extfile", ext,
-                  "-out", crt], what="Couldn't sign the phone's certificate")
-        # 3DES and SHA-1 inside the file: what iPhones and Androids can all open.  The password guards it on
-        # its way to the phone; the connection itself is TLS 1.3 either way.
-        env = dict(os.environ, IDEAS_P12_PASS=password)
-        _openssl(["pkcs12", "-export", "-inkey", key, "-in", crt, "-name", f"Ideas on {socket.gethostname()}",
-                  "-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES", "-macalg", "sha1",
-                  "-passout", "env:IDEAS_P12_PASS", "-out", p12], env=env, what="Couldn't pack the certificate")
-        der = _openssl(["x509", "-in", crt, "-outform", "DER"])
-        with open(p12, "rb") as f:
-            return f.read(), hashlib.sha256(der).hexdigest()
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
 
 
 # -- what linked devices did, for you to look back at
@@ -921,14 +832,14 @@ def start_session(data_file, project_id, agent, prompt, cols=None):
 # --------------------------------------------------------------------------- the web server
 
 class Devices:
-    """Who is asking: the linked device whose certificate the connection presented (remote.json is read
+    """Who is asking: the linked device whose key the request carries (remote.json is read
     again whenever it changes, so unlinking takes effect at once).  Notes when and from where each was
     last seen, and counts failed linking attempts."""
 
     def __init__(self):
         self.lock = threading.Lock()
         self.mtime = None
-        self.by_fp = {}
+        self.by_key = {}
         self.seen = {}
         self.flushed = 0
         self.failures = []
@@ -940,15 +851,15 @@ class Devices:
             mtime = None
         if mtime != self.mtime:
             self.mtime = mtime
-            self.by_fp = {d["fp"]: d for d in _read_json(CONFIG).get("devices") or () if d.get("fp")}
+            self.by_key = {d["key"]: d for d in _read_json(CONFIG).get("devices") or () if d.get("key")}
 
-    def check(self, fingerprint, ip):
-        """The device with this certificate, or None."""
-        if not fingerprint:
+    def check(self, key, ip):
+        """The device whose key this is, or None."""
+        if not key:
             return None
         with self.lock:
             self._reload()
-            dev = self.by_fp.get(fingerprint)
+            dev = self.by_key.get(_hash(key))
             if not dev:
                 return None
             now = time.time()
@@ -976,10 +887,9 @@ class Devices:
             for d in conf.get("devices") or ():
                 if d.get("id") in seen:
                     d["seen"], d["ip"] = seen[d["id"]]
-            for r in conf.get("requests") or ():           # its certificate works: the request is done
+            for r in conf.get("requests") or ():           # the phone uses its key: the request is done
                 if r.get("status") == "approved" and r.get("device") in seen:
                     r["status"] = "done"
-                    _remove_bundle(r["id"])
         with contextlib.suppress(OSError):
             update_config(change)
 
@@ -1015,7 +925,13 @@ def make_handler(data_file, devs):
         @property
         def ip(self):
             host = self.client_address[0]
-            return host[7:] if host.startswith("::ffff:") else host
+            host = host[7:] if host.startswith("::ffff:") else host
+            # Through your Cloudflare Worker: the request comes from this process's relay client, which
+            # passes on where the phone really is.
+            if host in ("127.0.0.1", "::1") and hmac.compare_digest(self.headers.get("X-Ideas-Relay") or "",
+                                                                     RELAY_TOKEN):
+                return (self.headers.get("X-Ideas-Relay-Ip") or "")[:64] or "Cloudflare"
+            return host
 
         def _send(self, code, body, ctype="application/json", cache="no-store", extra=None):
             data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -1033,11 +949,11 @@ def make_handler(data_file, devs):
             self._send(code, {"error": message})
 
         def _device(self, quiet=False):
-            """The linked device this connection's certificate belongs to; answers 401 if there's none."""
-            der = self.request.getpeercert(binary_form=True)
-            dev = devs.check(hashlib.sha256(der).hexdigest() if der else None, self.ip)
+            """The linked device whose key the request carries; answers 401 if there's none."""
+            auth = self.headers.get("Authorization") or ""
+            dev = devs.check(auth[7:].strip() if auth[:7].lower() == "bearer " else None, self.ip)
             if not dev and not quiet:
-                self._error(401, "This phone isn't linked to your computer, or its certificate isn't installed.")
+                self._error(401, "This phone isn't linked to your computer. Scan the code in Ideas again.")
             return dev
 
         def _body(self):
@@ -1070,19 +986,6 @@ def make_handler(data_file, devs):
                     devs.failed()
                 st = _read_json(STATUS)
                 self._send(200, {"status": state, "open": st.get("url") or st.get("lan_url") or ""})
-                return
-            if url.path == "/api/link/cert":        # its certificate, once
-                if devs.guessing():
-                    self._error(429, "Too many tries. Wait a few minutes.")
-                    return
-                data = take_certificate(q.get("id", ""), q.get("s", ""))
-                if not data:
-                    devs.failed()
-                    self._error(404, "That certificate was already taken, or the request expired. Link again.")
-                    return
-                audit(None, self.ip, "took its certificate", q.get("id", ""))
-                self._send(200, data, "application/x-pkcs12",
-                           extra={"Content-Disposition": 'attachment; filename="Ideas-Remote.p12"'})
                 return
             if not url.path.startswith("/api/"):
                 self._error(404, "Not found")
@@ -1124,9 +1027,8 @@ def make_handler(data_file, devs):
 
         def do_POST(self):
             path = urllib.parse.urlsplit(self.path).path
-            # The phone's certificate goes with every request its browser makes to this computer, also ones
-            # another website starts.  Only this page may change anything: JSON only (another site can't
-            # send that without asking first, and isn't answered), and never from another origin.
+            # Only this page may change anything: JSON only (another site can't send that without asking
+            # first, and isn't answered), never from another origin, and with the phone's key.
             if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
                 self._error(415, "Send JSON")
                 return
@@ -1229,10 +1131,7 @@ def lan_address():
 class Server(ThreadingHTTPServer):
     """HTTPS on every address of this computer (IPv6 and IPv4), TLS 1.3 only.
 
-    Each connection must show a device certificate signed by this computer's device authority before a
-    single byte of HTTP is read, unless it comes from your own network: there a phone without one yet may
-    load the page and ask to be linked (which you then allow in Ideas).  So from the internet, without a
-    linked phone's certificate, nothing gets past the TLS handshake.  The handshake happens in each
+    Who may do what is decided per request (Devices, by the phone's key).  The handshake happens in each
     connection's own thread, and at most MAX_CONNECTIONS are served at once."""
 
     daemon_threads = True
@@ -1240,8 +1139,8 @@ class Server(ThreadingHTTPServer):
     MAX_CONNECTIONS = 48
     PER_ADDRESS = 8             # so one address can't take every connection (your phone needs about 4)
 
-    def __init__(self, port, handler, contexts):
-        self.local_ctx, self.outside_ctx = contexts
+    def __init__(self, port, handler, context):
+        self.context = context
         self.slots = threading.BoundedSemaphore(self.MAX_CONNECTIONS)
         self.per_ip, self.per_ip_lock = {}, threading.Lock()
         try:
@@ -1264,15 +1163,12 @@ class Server(ThreadingHTTPServer):
 
     def get_request(self):
         sock, addr = self.socket.accept()
-        # From outside, a device certificate is required, except while you're linking a phone in Ideas (its
-        # code, and then your Allow, are what let a new phone in; every other request still needs a linked
-        # device's certificate, see _device).
-        ctx = self.local_ctx if is_local_address(addr[0]) or linking_open() else self.outside_ctx
+        ctx = self.context
         return ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), addr
 
     def _take(self, ip):
         with self.per_ip_lock:
-            if self.per_ip.get(ip, 0) >= self.PER_ADDRESS:
+            if self.per_ip.get(ip, 0) >= self.PER_ADDRESS and ip not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
                 return False
             if not self.slots.acquire(blocking=False):
                 return False
@@ -1306,17 +1202,244 @@ class Server(ThreadingHTTPServer):
         pass                                    # dropped connections, refused handshakes, port scanners...
 
 
-def tls_contexts(cert, key, device_ca):
-    """(for your own network: a device certificate is optional, for the internet: it's required)."""
-    def make(required):
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
-        ctx.load_cert_chain(cert, key)
-        ctx.load_verify_locations(device_ca)
-        ctx.verify_mode = ssl.CERT_REQUIRED if required else ssl.CERT_OPTIONAL
-        ctx.options |= ssl.OP_NO_TICKET         # no resumed sessions: every connection shows its certificate
-        return ctx
-    return make(False), make(True)
+def tls_context(cert, key):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(cert, key)
+    return ctx
+
+
+# -- your own Cloudflare Worker (relay/worker.js), so the phone reaches this computer from anywhere
+
+def relay_settings():
+    """{"url": your Worker's address or "", "secret": what it and this computer share or ""}."""
+    d = _read_json(RELAY)
+    return {"url": d.get("url") or "", "secret": d.get("secret") or ""}
+
+
+def relay_secret():
+    """The secret your Worker checks (its IDEAS_SECRET), made the first time it's asked for."""
+    d = _read_json(RELAY)
+    if not d.get("secret"):
+        d["secret"] = secrets.token_urlsafe(32)
+        _write_json(RELAY, d)
+    return d["secret"]
+
+
+def normalize_relay_url(text):
+    """"ideas-relay.me.workers.dev/" -> "https://ideas-relay.me.workers.dev"; raises Problem if it isn't one."""
+    text = (text or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "https://" + text
+    u = urllib.parse.urlsplit(text)
+    if u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1"):
+        return f"http://{u.netloc}"                 # `wrangler dev`, for trying it out on this computer
+    if u.scheme != "https" or not u.hostname or "." not in u.hostname:
+        raise Problem("Type your Worker's address, like https://ideas-relay.yourname.workers.dev")
+    return f"https://{u.netloc}"
+
+
+def set_relay_url(url):
+    d = _read_json(RELAY)
+    d["url"] = normalize_relay_url(url)
+    if not d.get("secret"):
+        d["secret"] = secrets.token_urlsafe(32)
+    _write_json(RELAY, d)
+    return d["url"]
+
+
+class RelayClient(threading.Thread):
+    """Keeps one WebSocket open to your Worker and answers what it passes down: each request goes to this
+    computer's own server, exactly as if the phone had come straight here.  Standard library only."""
+
+    GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    KEEP = ("authorization", "content-type", "origin", "accept", "user-agent", "if-none-match", "host")
+    DROP = ("connection", "keep-alive", "transfer-encoding", "content-length", "server", "date")
+
+    def __init__(self, url, secret, port, changed):
+        super().__init__(daemon=True)
+        self.url, self.secret, self.port, self.changed = url, secret, port, changed
+        self.state, self.error = "connecting", ""
+        self.stopping = threading.Event()
+        self.sock, self.buf = None, b""
+        self.send_lock = threading.Lock()
+        self.local = ssl.create_default_context()
+        self.local.check_hostname = False
+        self.local.verify_mode = ssl.CERT_NONE      # it's this computer's own server, on 127.0.0.1
+
+    def _set(self, state, error=""):
+        if (state, error) != (self.state, self.error):
+            self.state, self.error = state, error
+            self.changed()
+
+    def stop(self):
+        self.stopping.set()
+        with contextlib.suppress(OSError, AttributeError):
+            self._send(8, struct.pack("!H", 1001))     # "going away": the Worker says offline at once
+        with contextlib.suppress(OSError, AttributeError):
+            self.sock.close()
+
+    def run(self):
+        delay = 2
+        while not self.stopping.is_set():
+            try:
+                self._session()
+                delay = 2
+                if not self.stopping.is_set():
+                    self._set("connecting", "")
+            except Problem as e:
+                self._set("offline", str(e))
+                delay = 60                          # wrong secret or address: no point hurrying
+            except (OSError, ssl.SSLError, ValueError) as e:
+                self._set("offline", f"Can't reach your Cloudflare Worker: {e}")
+            self.stopping.wait(delay)
+            delay = min(delay * 2, 60)
+
+    # -- the WebSocket, by hand (RFC 6455, client side)
+
+    def _recv(self, n):
+        while len(self.buf) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise OSError("the Worker closed the connection")
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    @staticmethod
+    def _xor(data, mask):
+        n = len(data)
+        if not n:
+            return b""
+        return (int.from_bytes(data, "big") ^ int.from_bytes((mask * (n // 4 + 1))[:n], "big")).to_bytes(n, "big")
+
+    def _send(self, opcode, data):
+        n, mask = len(data), os.urandom(4)
+        if n < 126:
+            head = struct.pack("!BB", 0x80 | opcode, 0x80 | n)
+        elif n < 65536:
+            head = struct.pack("!BBH", 0x80 | opcode, 0x80 | 126, n)
+        else:
+            head = struct.pack("!BBQ", 0x80 | opcode, 0x80 | 127, n)
+        with self.send_lock:
+            self.sock.sendall(head + mask + self._xor(data, mask))
+
+    def _message(self):
+        """The next text or binary message (control frames are handled on the way); None when it closes."""
+        parts, kind = [], None
+        while True:
+            b1, b2 = self._recv(2)
+            fin, op, n = b1 & 0x80, b1 & 0x0F, b2 & 0x7F
+            if n == 126:
+                n = struct.unpack("!H", self._recv(2))[0]
+            elif n == 127:
+                n = struct.unpack("!Q", self._recv(8))[0]
+            if n > 16 * 1024 * 1024:
+                raise OSError("message too large")
+            mask = self._recv(4) if b2 & 0x80 else None
+            data = self._recv(n)
+            if mask:
+                data = self._xor(data, mask)
+            if op == 8:
+                return None
+            if op == 9:
+                self._send(10, data)
+                continue
+            if op == 10:
+                continue
+            if op in (1, 2):
+                kind, parts = op, [data]
+            elif op == 0 and kind:
+                parts.append(data)
+            if fin and kind:
+                return b"".join(parts)
+
+    def _session(self):
+        u = urllib.parse.urlsplit(self.url)
+        plain = u.scheme == "http"                  # only `wrangler dev` on this computer (normalize_relay_url)
+        raw = socket.create_connection((u.hostname, u.port or (80 if plain else 443)), timeout=20)
+        self.sock = raw if plain else ssl.create_default_context().wrap_socket(raw, server_hostname=u.hostname)
+        self.buf = b""
+        try:
+            key = base64.b64encode(os.urandom(16)).decode()
+            self.sock.sendall((f"GET /__ideas/connect HTTP/1.1\r\nHost: {u.netloc}\r\nUpgrade: websocket\r\n"
+                               f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+                               f"Authorization: Bearer {self.secret}\r\nUser-Agent: Ideas-Remote\r\n\r\n").encode())
+            while b"\r\n\r\n" not in self.buf:
+                if len(self.buf) > 32768:
+                    raise OSError("odd answer")
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    raise OSError("the Worker closed the connection")
+                self.buf += chunk
+            head, self.buf = self.buf.split(b"\r\n\r\n", 1)
+            lines = head.decode(errors="replace").split("\r\n")
+            code = int((lines[0].split() + ["0", "0"])[1]) if lines[0].startswith("HTTP/") else 0
+            if code == 403:
+                raise Problem("Your Cloudflare Worker refused this computer: its IDEAS_SECRET doesn't match. "
+                              "Set it again (Connect to a Cloudflare Worker → step 3).")
+            if code != 101:
+                raise Problem(f"{self.url} isn't an Ideas relay (it answered {lines[0][9:] or 'nothing'}). "
+                              "Check the address, and that the Worker is deployed from Ideas' relay folder.")
+            want = base64.b64encode(hashlib.sha1((key + self.GUID).encode()).digest()).decode()
+            got = next((ln.split(":", 1)[1].strip() for ln in lines[1:]
+                        if ln.lower().startswith("sec-websocket-accept:")), "")
+            if got != want:
+                raise OSError("the WebSocket handshake didn't check out")
+            self.sock.settimeout(75)                # pongs come every 30 s; silence this long means it's gone
+            self._set("connected", "")
+            pinger = threading.Thread(target=self._ping, daemon=True)
+            pinger.start()
+            while not self.stopping.is_set():
+                msg = self._message()
+                if msg is None:
+                    return
+                try:
+                    m = json.loads(msg)
+                except ValueError:
+                    continue
+                if isinstance(m, dict) and m.get("t") == "req":
+                    threading.Thread(target=self._answer, args=(m,), daemon=True).start()
+        finally:
+            with contextlib.suppress(OSError):
+                self.sock.close()
+
+    def _ping(self):
+        sock = self.sock
+        while not self.stopping.wait(30) and self.sock is sock:
+            try:
+                self._send(1, b'{"t":"ping"}')
+            except OSError:
+                return
+
+    def _answer(self, m):
+        rid = m.get("id")
+        try:
+            method = m.get("method") if m.get("method") in ("GET", "HEAD", "POST") else None
+            path = str(m.get("path") or "")
+            if not method or not path.startswith("/") or path.startswith("//"):
+                raise ValueError("bad request")
+            headers = {k: str(v) for k, v in (m.get("headers") or {}).items() if k.lower() in self.KEEP}
+            headers.update({"X-Ideas-Relay": RELAY_TOKEN, "X-Ideas-Relay-Ip": str(m.get("ip") or "")[:64]})
+            body = base64.b64decode(m.get("body") or "") if method == "POST" else None
+            conn = http.client.HTTPSConnection("127.0.0.1", self.port, context=self.local, timeout=25)
+            try:
+                conn.request(method, path, body=body, headers=headers)
+                r = conn.getresponse()
+                data = r.read()
+                out = {"t": "res", "id": rid, "status": r.status,
+                       "headers": {k: v for k, v in r.getheaders() if k.lower() not in self.DROP},
+                       "body": base64.b64encode(data).decode()}
+            finally:
+                conn.close()
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            out = {"t": "res", "id": rid, "status": 502, "headers": {"Content-Type": "application/json"},
+                   "body": base64.b64encode(json.dumps({"error": f"Your computer couldn't answer: {e}"}).encode()
+                                            ).decode()}
+        with contextlib.suppress(OSError):
+            self._send(1, json.dumps(out).encode())
 
 
 # -- opening the port on your router (UPnP), standard library only
@@ -1472,7 +1595,8 @@ def serve(data_file, reach, public_host=""):
     ensure_tmux_conf()
     try:
         cert, key, fingerprint = ensure_certificate()
-        contexts = tls_contexts(cert, key, ensure_device_ca())
+        contexts = tls_context(cert, key)
+        forget_certificate_devices()
         handler = make_handler(data_file, Devices())
         port = int(_read_json(CONFIG).get("port") or PORT)
         try:
@@ -1488,10 +1612,11 @@ def serve(data_file, reach, public_host=""):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=launchers, daemon=True).start()       # find the agents before the phone asks
 
-    stopping = threading.Event()
+    stopping, wake = threading.Event(), threading.Event()
 
     def on_term(*_):
         stopping.set()
+        wake.set()
         watchdog = threading.Timer(10, os._exit, (0,))     # never hang on the way out
         watchdog.daemon = True
         watchdog.start()
@@ -1499,13 +1624,28 @@ def serve(data_file, reach, public_host=""):
     signal.signal(signal.SIGINT, on_term)
     router = Router()
     renewed, lan_before, v6_before, upnp_ok = 0, None, None, False
+    relay, cf = None, relay_settings() if reach == "cloudflare" else {}
+    if cf.get("url") and cf.get("secret"):
+        relay = RelayClient(cf["url"], cf["secret"], port, wake.set)
+        relay.start()
     try:
         while not stopping.is_set():
             lan = lan_address()
             lan_url = _url(lan, port)
-            v6 = public_ipv6()
+            v6 = public_ipv6() if reach == "anywhere" else ""
             if reach == "lan":
                 save(url=lan_url, lan_url=lan_url, public=False, via="", phase="ready", error="", note="")
+            elif reach == "cloudflare":
+                if not relay:
+                    save(url=lan_url, lan_url=lan_url, public=False, via="", phase="ready", error="",
+                         note="Connect to a Cloudflare Worker first (the button above). Until then it works on "
+                              "your Wi-Fi.")
+                elif relay.state == "connected":
+                    save(url=cf["url"], lan_url=lan_url, public=True, via="relay", phase="ready", error="", note="")
+                else:
+                    save(url=lan_url, lan_url=lan_url, public=False, via="", phase="ready", error="",
+                         note=(relay.error or "Connecting to your Cloudflare Worker…") +
+                              " Until then it works on your Wi-Fi.")
             elif (lan != lan_before or v6 != v6_before or time.time() - renewed > (router.lease or 3600) / 2
                   or not upnp_ok and time.time() - renewed > 300):
                 lan_before, v6_before, renewed = lan, v6, time.time()
@@ -1545,8 +1685,11 @@ def serve(data_file, reach, public_host=""):
                               f"In your router's settings, forward TCP port {port} to {lan}, then enter your "
                               "public address or a dynamic DNS name under Public Address. Until then it works on "
                               "your Wi-Fi.")
-            stopping.wait(60)
+            wake.wait(60)
+            wake.clear()
     finally:
+        if relay:
+            relay.stop()
         router.close()
         server.shutdown()
         server.server_close()

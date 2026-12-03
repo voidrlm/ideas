@@ -118,19 +118,18 @@ Watch your coding agents and talk to them from your phone, wherever you are.
 2. Point your phone's camera at the QR code and open the link. When your computer is reachable over IPv6
    ("Ready, from anywhere with IPv6") that works on mobile data too; otherwise be on the same Wi-Fi. The phone warns
    that the connection isn't private (see below): go on.
-3. Ideas asks whether to let that phone link: press **Allow**. It then shows an **install password**.
-4. The phone downloads a certificate of its own. Install it (iPhone: Settings → *Profile Downloaded* →
-   Install; Android: open the file, *VPN & app user certificate*) and type the install password from your
-   computer. Press **I've Installed It**. The phone is linked from then on, wherever it is.
+3. Ideas asks whether to let that phone link: press **Allow**. That's it: the phone is linked from then on,
+   wherever it is, like WhatsApp Web. Add the page to your Home Screen to open it like an app.
 5. Your phone lists the agents running on your computer. Tap one to see its screen as it changes, type a
    prompt, or use the keys under it: **Esc**, **⏎**, **↑ ↓**, **1 2 3** for Claude's questions, **Tab**, **Ctrl C**.
    **＋** starts Claude Code, Codex or OpenRouter in any list's project folder, with or without a prompt.
 
-**Your computer is the server.** Nothing sits in between: no relay, no account, no cloud. Ideas serves
+**Your computer is the server.** Unless you use your own Cloudflare Worker, nothing sits in between: no
+relay, no account, no cloud. Ideas serves
 the phone's page itself over HTTPS (TLS 1.3 only) on port 47800, with a certificate your computer makes
 for itself with `openssl`. No authority vouches for that certificate, so your phone warns that the connection
 isn't private: tap **Advanced** / **Show Details** and go on. That warning isn't what protects you; the
-phone's own certificate is (below).
+phone's own key is (below).
 
 **Reach.**
 
@@ -147,7 +146,31 @@ phone's own certificate is (below).
     it works on your Wi-Fi only. Ask your provider for a public IP address to fix that.
   - Some routers can't open their own public address from inside your home: if the page doesn't load
     while your phone is on your Wi-Fi, scan with Wi-Fi off.
+- *Anywhere, through Cloudflare* goes through **your own free Cloudflare Worker** (see below): it works
+  from any network with no router settings, and the phone sees a proper certificate, so no warning.
 - *Same Wi-Fi only* uses your computer's local address and opens nothing on the router.
+
+**Your own Cloudflare Worker.** If your router won't open a port (no UPnP, CGNAT, no IPv6), put a free
+Cloudflare Worker in between. It's yours, on your Cloudflare account: Ideas ships the code (`relay/`) and
+never uses anyone else's. Your computer keeps one connection open to the Worker; the Worker passes your
+phone's requests down it and Ideas answers them, so who may do what is still decided on your computer
+(each linked phone's key). In Ideas: **Remote Access → Cloudflare Worker → Connect…**, which shows these
+steps with copy buttons:
+
+1. Make a free account at [dash.cloudflare.com](https://dash.cloudflare.com/sign-up) (no card needed).
+2. In a terminal (needs [Node.js](https://nodejs.org)), in Ideas' `relay` folder:
+   `npx wrangler login && npx wrangler deploy`. The last lines print your Worker's address, like
+   `https://ideas-relay.yourname.workers.dev`. (The first time, Cloudflare asks you to pick a
+   workers.dev subdomain.)
+3. `npx wrangler secret put IDEAS_SECRET`, and paste the secret Ideas shows (copy button). Only your
+   Worker and your computer know it; without it the Worker won't take your computer's connection.
+4. Paste the Worker's address in Ideas and press **Connect**. The status turns to
+   **Ready, from anywhere through Cloudflare**, and the QR code uses the Worker's address.
+
+The free plan is plenty (one Durable Object holds the connection). Cloudflare carries the traffic between
+your phone and your computer, so it can see it, as it can for any site behind it; use the direct ways
+above if you'd rather nothing sat in between. Try it without an account: `npx wrangler dev` in `relay/`
+(with `IDEAS_SECRET="…"` in `relay/.dev.vars`) and connect Ideas to `http://localhost:8787`.
 
 **How it reaches the agents.** With Remote Access on, the agents Ideas opens run inside
 [tmux](https://github.com/tmux/tmux), on a tmux server of their own (`tmux -L ideas`, so your own tmux is
@@ -159,22 +182,16 @@ or typed into: no program can do that to another terminal. To scroll in a window
 
 **Security.** Remote Access can type into your terminals, so it's locked down:
 
-- **Every phone proves who it is with a certificate of its own**, checked during the TLS handshake. Your
-  computer keeps a small certificate authority of its own (its key never leaves `~/.local/share/ideas/remote`,
-  readable by you alone) and signs one certificate per linked phone. The phone keeps that certificate's key
-  in its key store, which doesn't let it out, not even to the page.
-- **From the internet, nothing without a linked phone's certificate gets past the TLS handshake**: not the
-  page, not a login form, not an error message. The one exception is while you're linking a phone (the
-  code is showing in Ideas, or a phone that used it is waiting for your Allow): then a phone without one
-  may load the page and ask to link, and nothing else. There's no password to guess and no session to steal.
-  Someone who pretends to be your computer (on hotel Wi-Fi, say) gets nothing they can use: the
-  certificate check is tied to that one connection, so it can't be passed on to your real computer.
-- **Linking only works while the Remote Access dialog is open**, with a
-  one-time code that changes every minute (it sits after the `#` in the address, which browsers never
-  send), and **only when you press Allow** on the computer. The certificate is handed out once; the password
-  that unlocks it is shown only on your computer's screen.
-- **Unlink** a device in the dialog (or **Unlink All**), or from the phone's own menu, and its certificate
-  stops working at once.
+- **Every phone proves who it is with a key of its own**: a random 192-bit key it got when it asked to
+  link, kept in the page's storage on the phone and sent with every request. Your computer keeps only its
+  hash. Without a linked phone's key, nothing but the page itself and the linking step answers.
+- **Linking only works while the Remote Access dialog is open**, with a one-time code that changes every
+  minute (it sits after the `#` in the address, which browsers never send), and **only when you press
+  Allow** on the computer.
+- **Unlink** a device in the dialog (or **Unlink All**), or from the phone's own menu, and its key stops
+  working at once.
+- Only go past the "not private" warning for your own computer's address. If it ever shows up again for an
+  address your phone already uses, something else may be pretending to be your computer: don't go on.
 - **Everything linked devices do is logged** (what they typed, which keys, what they started, from which
   address) in `~/.local/share/ideas/remote/audit.log`: **Show Activity Log** in the dialog. Failed and
   refused linking attempts are logged too. The dialog shows when and from where each device was last active.
