@@ -9,7 +9,6 @@ import datetime as dt
 import locale
 import re
 import os
-import shlex
 import shutil
 import sys
 import threading
@@ -596,17 +595,13 @@ class IdeasApp(Adw.Application):
     def sync_remote(self, restart=False, done=None):
         """Start or stop the Remote Access service to match its switch."""
         on = bool(self.store.settings.get("remote"))
-        reach = self.store.settings.get("remote_reach") or "anywhere"
-        host = (self.store.settings.get("remote_host") or "").strip() if reach == "anywhere" else ""
 
         def work():
             if not on:
                 if remote.status()["running"]:
                     remote.stop()
             else:
-                if restart:
-                    remote.stop()
-                remote.start(DATA_FILE, reach, host)
+                remote.start(DATA_FILE, restart=restart)
 
         def finished(res):
             if isinstance(res, Exception) and self.window in self.get_windows():
@@ -3145,103 +3140,6 @@ def seen_label(ts):
     return "Last active " + (ago(dt.datetime.fromtimestamp(ts).isoformat(timespec="seconds")) or "a while ago")
 
 
-class CloudflareDialog(Adw.Dialog):
-    """Connect Remote Access to your own Cloudflare Worker (relay/worker.js), with the steps to set one up.
-    The Worker passes your phone's requests down a connection this computer keeps open to it, so the phone
-    reaches it from anywhere: no router settings, and no "not private" warning."""
-
-    def __init__(self, win, on_connect):
-        super().__init__(title="Cloudflare Worker", content_width=480)
-        self.win, self.on_connect = win, on_connect
-        tv, body = dialog_frame(self)
-        self.set_child(None)
-        self.toasts = Adw.ToastOverlay(child=tv)
-        self.set_child(self.toasts)
-        folder = os.path.join(remote.HERE, "relay")
-        cur = remote.relay_settings()
-
-        body.append(Gtk.Label(wrap=True, xalign=0, css_classes=["dim-label"],
-                              label="Your own free Cloudflare Worker passes your phone's requests to this "
-                                    "computer, so Remote Access works from anywhere: no router settings, no IPv6 "
-                                    "needed, and no \u201cnot private\u201d warning. It runs on your Cloudflare "
-                                    "account; set it up once."))
-
-        guide = Adw.PreferencesGroup(title="Setup Guide")
-        guide.add(self._step("1", "Make a free Cloudflare account", "dash.cloudflare.com: no card needed",
-                             link="https://dash.cloudflare.com/sign-up"))
-        guide.add(self._step("2", "Deploy the Worker",
-                             "In a terminal (it needs Node.js), run this. It signs you in to Cloudflare in your "
-                             "browser, then prints your Worker's address, ending in workers.dev.",
-                             command=f"cd {shlex.quote(folder)} && npx wrangler login && npx wrangler deploy"))
-        guide.add(self._step("3", "Give it this computer's secret",
-                             "Run this, and paste the secret below when it asks for a value.",
-                             command=f"cd {shlex.quote(folder)} && npx wrangler secret put IDEAS_SECRET"))
-        secret_row = Adw.ActionRow(title="Secret", subtitle="\u2022" * 16,
-                                   tooltip_text="Only your Worker and this computer know it")
-        secret_row.add_prefix(Gtk.Image(icon_name="dialog-password-symbolic"))
-        copy = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
-                          tooltip_text="Copy Secret")
-        copy.connect("clicked", lambda *_: self._copy(remote.relay_secret(), "Secret copied"))
-        secret_row.add_suffix(copy)
-        guide.add(secret_row)
-        guide.add(self._step("4", "Connect", "Paste your Worker's address below and press Connect."))
-        body.append(guide)
-
-        g = Adw.PreferencesGroup(title="Your Worker")
-        self.url_row = Adw.EntryRow(title="Worker Address", text=cur["url"])
-        self.url_row.connect("entry-activated", self._connect)
-        g.add(self.url_row)
-        body.append(g)
-        buttons = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
-        if cur["url"]:
-            off = Gtk.Button(label="Disconnect", css_classes=["pill"])
-            off.connect("clicked", self._disconnect)
-            buttons.append(off)
-        go = Gtk.Button(label="Connect", css_classes=["pill", "suggested-action"])
-        go.connect("clicked", self._connect)
-        buttons.append(go)
-        body.append(buttons)
-
-    def _step(self, num, title, subtitle, command=None, link=None):
-        row = Adw.ActionRow(title=title, subtitle=subtitle, subtitle_selectable=True)
-        badge = Gtk.Label(label=num, css_classes=["heading", "accent"], width_chars=2)
-        row.add_prefix(badge)
-        if command:
-            row.set_subtitle(f"{subtitle}\n<tt>{GLib.markup_escape_text(command)}</tt>")
-            row.set_use_markup(True)
-            b = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
-                           tooltip_text="Copy Command")
-            b.connect("clicked", lambda *_: self._copy(command, "Command copied"))
-            row.add_suffix(b)
-        if link:
-            b = Gtk.Button(icon_name="adw-external-link-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
-                           tooltip_text="Open")
-            b.connect("clicked", lambda *_: Gtk.UriLauncher.new(link).launch(self.win, None, None))
-            row.add_suffix(b)
-        return row
-
-    def _copy(self, text, said):
-        self.get_clipboard().set(text)
-        self.toasts.add_toast(Adw.Toast(title=said, timeout=2))
-
-    def _connect(self, *_):
-        try:
-            url = remote.set_relay_url(self.url_row.get_text())
-        except (remote.Problem, OSError) as e:
-            self.toasts.add_toast(Adw.Toast(title=str(e)))
-            return
-        if not url:
-            self.toasts.add_toast(Adw.Toast(title="Type your Worker's address first"))
-            return
-        self.on_connect(url)
-        self.close()
-
-    def _disconnect(self, *_):
-        remote.set_relay_url("")
-        self.on_connect("")
-        self.close()
-
-
 class RemoteDialog(Adw.Dialog):
     """Remote Access: turn it on, link a phone by scanning a QR code, see and unlink linked devices.
 
@@ -3275,25 +3173,15 @@ class RemoteDialog(Adw.Dialog):
         self.switch = Adw.SwitchRow(title="Remote Access", active=bool(self.store.settings.get("remote")))
         self.switch.connect("notify::active", self._on_switch)
         g.add(self.switch)
-        self.reach = Adw.ComboRow(title="Reach", model=Gtk.StringList.new(list(remote.REACHES.values())))
-        keys = list(remote.REACHES)
-        cur = self.store.settings.get("remote_reach") or "anywhere"
-        self.reach.set_selected(keys.index(cur) if cur in keys else 0)
-        self.reach.connect("notify::selected", self._on_reach)
-        g.add(self.reach)
-        self.host_row = Adw.EntryRow(title="Public Address (optional)", show_apply_button=True,
-                                     text=self.store.settings.get("remote_host") or "",
-                                     tooltip_text="Your home's public IP address or a dynamic DNS name (like "
-                                                  "myhome.duckdns.org). Leave it empty to use the one your router "
-                                                  "reports.")
-        self.host_row.connect("apply", self._on_host)
-        g.add(self.host_row)
-        self.cf_row = Adw.ActionRow(title="Cloudflare Worker", subtitle_selectable=True)
+        self.cf_row = Adw.ActionRow(title="Cloudflare", subtitle_selectable=True)
         self.cf_row.add_prefix(Gtk.Image(icon_name="network-server-symbolic"))
-        self.cf_btn = Gtk.Button(label="Connect\u2026", valign=Gtk.Align.CENTER)
-        self.cf_btn.connect("clicked", self._open_cloudflare)
+        self.cf_spin = Gtk.Spinner(valign=Gtk.Align.CENTER, visible=False)
+        self.cf_row.add_suffix(self.cf_spin)
+        self.cf_btn = Gtk.Button(label="Set Up", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
+        self.cf_btn.connect("clicked", self._set_up_cloudflare)
         self.cf_row.add_suffix(self.cf_btn)
         g.add(self.cf_row)
+        self.cf_busy = None             # what the one-click setup is doing, while it runs
         self.status_row = Adw.ActionRow(title="Off", subtitle_selectable=True)
         self.status_icon = Gtk.Image(icon_name="network-offline-symbolic")
         self.status_row.add_prefix(self.status_icon)
@@ -3304,7 +3192,7 @@ class RemoteDialog(Adw.Dialog):
         g.add(self.status_row)
         body.append(g)
         self.reach_note = Gtk.Label(wrap=True, xalign=0, css_classes=["caption", "warning"], margin_start=6,
-                                    margin_end=6, margin_top=-10, selectable=True)
+                                    margin_end=6, selectable=True)
         body.append(self.reach_note)
 
         self.link_group = Adw.PreferencesGroup(title="Link a Device")
@@ -3361,45 +3249,32 @@ class RemoteDialog(Adw.Dialog):
         self.app.sync_remote(done=self._tick)
         self._tick()
 
-    def _on_reach(self, row, _p):
-        reach = list(remote.REACHES)[row.get_selected()]
-        if (self.store.settings.get("remote_reach") or "anywhere") == reach:
+    def _set_up_cloudflare(self, *_):
+        """One click: sign in to Cloudflare in the browser if needed, deploy your own Worker, connect."""
+        if self.cf_busy:
             return
-        self.store.set_setting("remote_reach", reach)
-        self._drop_code()
-        if self.store.settings.get("remote"):
-            self.app.sync_remote(restart=True, done=self._tick)
-        self._tick()
-
-    def _on_host(self, row):
-        host = re.sub(r"^https?://", "", row.get_text().strip()).split("/")[0].strip()
-        if ":" in host and not host.startswith("[") and host.count(":") == 1:
-            host = host.split(":")[0]           # the port is Remote Access's own
-        row.set_text(host)
-        if (self.store.settings.get("remote_host") or "") == host:
-            return
-        self.store.set_setting("remote_host", host)
-        self._drop_code()
-        if self.store.settings.get("remote"):
-            self.app.sync_remote(restart=True, done=self._tick)
-        self._tick()
-
-    def _open_cloudflare(self, *_):
-        CloudflareDialog(self.win, self._cloudflare_done).present(self)
-
-    def _cloudflare_done(self, url):
-        """Connected to a Worker (url) or disconnected (""): reach through it, or back to Anywhere."""
-        reach = "cloudflare" if url else "anywhere"
-        self.store.set_setting("remote_reach", reach)
-        self.reach.set_selected(list(remote.REACHES).index(reach))
-        if url and not self.store.settings.get("remote"):
+        self.cf_busy = "Starting…"
+        if not self.store.settings.get("remote"):
             self.store.set_setting("remote", True)
             self.switch.set_active(True)
-        self._drop_code()
-        if self.store.settings.get("remote"):
-            self.app.sync_remote(restart=True, done=self._tick)
-        self.toasts.add_toast(Adw.Toast(title="Connecting to your Worker\u2026" if url else "Disconnected",
-                                        timeout=2))
+
+        def progress(text):
+            def show():
+                if self.cf_busy:
+                    self.cf_busy = text
+                    self._tick()
+            GLib.idle_add(show)
+
+        def finished(res):
+            self.cf_busy = None
+            if isinstance(res, Exception):
+                self.toasts.add_toast(Adw.Toast(title=str(res), timeout=0))
+            else:
+                self._drop_code()
+                self.app.sync_remote(restart=True, done=self._tick)
+                self.toasts.add_toast(Adw.Toast(title="Cloudflare is set up", timeout=3))
+            self._tick()
+        in_background(lambda: remote.cloudflare_setup(progress), finished)
         self._tick()
 
     def _copy_address(self, *_):
@@ -3430,27 +3305,27 @@ class RemoteDialog(Adw.Dialog):
         on = bool(self.store.settings.get("remote"))
         st = remote.status()
         tmux = bool(remote.tmux_program())
-        self.host_row.set_visible(list(remote.REACHES)[self.reach.get_selected()] == "anywhere")
         cf_url = remote.relay_settings()["url"]
-        self.cf_row.set_subtitle(cf_url or "Reach this computer from anywhere through your own free Worker")
-        self.cf_btn.set_label("Change\u2026" if cf_url else "Connect\u2026")
+        busy = bool(self.cf_busy)
+        self.cf_spin.set_visible(busy)
+        self.cf_spin.set_spinning(busy)
+        self.cf_btn.set_sensitive(not busy)
+        self.cf_btn.set_label("Set Up Again" if cf_url else "Set Up")
+        self.cf_btn.set_css_classes([] if cf_url else ["suggested-action"])
+        self.cf_row.set_subtitle(self.cf_busy or cf_url or
+                                 "One click: your own free Cloudflare Worker lets your phone reach this computer "
+                                 "from anywhere")
 
         if not on:
             title, sub, icon = "Off", "Turn it on to reach your agents from your phone", "network-offline-symbolic"
         elif st["url"] and st["phase"] == "ready":
-            if st["public"] and st.get("via") == "relay":
-                title, icon = "Ready, from anywhere through Cloudflare", "network-transmit-receive-symbolic"
-            elif st["public"] and st.get("via") == "ipv6":
-                title, icon = "Ready, from anywhere with IPv6", "network-transmit-receive-symbolic"
-            elif st["public"]:
-                title, icon = "Ready, from anywhere", "network-transmit-receive-symbolic"
-            elif st["reach"] == "lan":
-                title, icon = "Ready on this Wi-Fi", "network-wireless-symbolic"
-            else:
-                title, icon = "Ready on this Wi-Fi only", "dialog-warning-symbolic"
-            sub = st["url"]
+            title, sub, icon = "Ready, from anywhere", st["url"], "network-transmit-receive-symbolic"
         elif st["error"]:
             title, sub, icon = "Not running", st["error"], "dialog-warning-symbolic"
+        elif not cf_url:
+            title, sub, icon = "Not set up", "Press Set Up above", "dialog-information-symbolic"
+        elif st["phase"] == "ready":
+            title, sub, icon = "Connecting…", "", "content-loading-symbolic"
         else:
             title, sub, icon = "Starting…", "", "content-loading-symbolic"
         self.status_row.set_title(title)
@@ -3458,19 +3333,14 @@ class RemoteDialog(Adw.Dialog):
         self.status_icon.set_from_icon_name(icon)
         self.copy_btn.set_visible(bool(on and st["url"]))
 
-        ready = on and bool(st["lan_url"]) and st["phase"] == "ready"
-        self.link_group.set_visible(on)
+        ready = on and bool(st["url"]) and st["phase"] == "ready"
+        self.link_group.set_visible(on and bool(cf_url))
         now = dt.datetime.now().timestamp()
-        # Over IPv6 this computer's own address works both on your Wi-Fi and on mobile data, so the code holds
-        # that one; otherwise the address on this network (a router's outside address often doesn't work from
-        # inside), and once linked the phone moves to the one that works from anywhere.
-        anywhere = st["public"] and st.get("via") in ("ipv6", "relay")
-        code_url = st["url"] if anywhere else st["lan_url"]
-        if ready and (not self.code or self.code_url != code_url or now - self.code_at > self.CODE_EVERY):
+        if ready and (not self.code or self.code_url != st["url"] or now - self.code_at > self.CODE_EVERY):
             try:
                 self.code = remote.open_pairing()
-                self.code_at, self.code_url = now, code_url
-                self.qr.set_paintable(qr_texture(remote.pairing_link(code_url, self.code)))
+                self.code_at, self.code_url = now, st["url"]
+                self.qr.set_paintable(qr_texture(remote.pairing_link(st["url"], self.code)))
             except (OSError, ValueError) as e:
                 self.code = None
                 self.qr_hint.set_label(f"Couldn't make a code: {e}")
@@ -3479,18 +3349,8 @@ class RemoteDialog(Adw.Dialog):
             self.qr.set_paintable(None)
         self.qr_frame.set_visible(ready)
         if ready:
-            if anywhere:
-                first = "Point your phone's camera at the code and open the link (Wi-Fi or mobile data both work)."
-            else:
-                wifi = remote.wifi_name()
-                where = f"Wi-Fi “{wifi}”" if wifi else "the same Wi-Fi as this computer"
-                first = (f"First connect your phone to {where}, not mobile data: this computer can't be reached "
-                         "from outside yet. Then point its camera at the code and open the link.")
-            warn = ("" if st.get("via") == "relay" else
-                    " The phone first warns that the connection isn't private: this computer made its own "
-                    "certificate, so tap Show Details and visit the website.")
-            hint = (f"{first} The code works once and changes every minute.{warn} Then press Allow here, and "
-                    "the phone is linked.")
+            hint = ("Point your phone's camera at the code and open the link, on Wi-Fi or mobile data. Then press "
+                    "Allow here, and the phone is linked. The code works once and changes every minute.")
         elif on and st["error"]:
             hint = "The code appears once Remote Access is reachable."
         else:
@@ -3509,11 +3369,6 @@ class RemoteDialog(Adw.Dialog):
                          "a plain terminal can only be listed.")
         self.reach_note.set_label(st["note"] if on else "")
         self.reach_note.set_visible(bool(on and st["note"]))
-        if on and st["public"] and not st["host"]:
-            notes.append("Your internet provider may change your public address now and then; a dynamic DNS "
-                         "name under Public Address keeps the link working when it does.")
-        if on and st["fingerprint"]:
-            notes.append(f"Certificate fingerprint (SHA-256): {st['fingerprint'][:23]}…")
         self.note.set_label(" ".join(notes))
         self.note.set_visible(bool(notes))
         return True
@@ -3533,8 +3388,7 @@ class RemoteDialog(Adw.Dialog):
             self.requests_list.remove(child)
         for r in reqs:
             if r["status"] == "pending":
-                where = "on your network" if remote.is_local_address(r["ip"]) else "from outside your network"
-                row = Adw.ActionRow(title=r["name"], subtitle=f"{r['ip']} {where} · wants to link")
+                row = Adw.ActionRow(title=r["name"], subtitle=f"From {r['ip'] or 'somewhere'} · wants to link")
                 row.add_prefix(Gtk.Image(icon_name="phone-symbolic"))
                 deny = Gtk.Button(label="Deny", valign=Gtk.Align.CENTER)
                 deny.connect("clicked", lambda _b, rid=r["id"]: self._answer(rid, False))

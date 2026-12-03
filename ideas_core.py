@@ -31,8 +31,6 @@ DEFAULT_SETTINGS = {
     "modules_off": [],        # built-in list kinds turned off in Preferences: hidden, but their data is kept
     "modules_on": [],         # opt-in list kinds (OPT_IN_MODULES) turned on in Preferences
     "remote": False,          # Remote Access (ideas_remote): reach the agents from your phone
-    "remote_reach": "anywhere",   # "anywhere" (a port opened on your router) or "lan" (this network only)
-    "remote_host": "",        # Remote Access: your public address or dynamic DNS name, if the router's isn't it
 }
 
 ITEM_DEFAULTS = {
@@ -125,8 +123,8 @@ STORE_NAMES = {"walmart": "Walmart", "aliexpress": "AliExpress", "amazon": "Amaz
 # data is loaded, along with the Marketplace and Instagram lists and what was fetched into them.
 OLD_ITEM_KEYS = ("teams_id", "teams_url", "market_chat", "market_last", "market_time", "market_messages",
                  "ig_kind", "ig_id", "ig_chat", "ig_last", "ig_time", "ig_messages", "ig_user")
-OLD_SETTINGS = ("teams_checked", "canvas_url", "canvas_token", "marketplace_fetched", "instagram_fetched",
-                "ig_seen", "ig_pins", "ig_viewer")
+OLD_SETTINGS = ("remote_reach", "remote_host", "teams_checked", "canvas_url", "canvas_token",
+                "marketplace_fetched", "instagram_fetched", "ig_seen", "ig_pins", "ig_viewer")
 OLD_KINDS = ("marketplace", "instagram", "loans")      # Loans was a list for a while; it's a Wallet tab now
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp")

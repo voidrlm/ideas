@@ -53,9 +53,9 @@ cd ideas && ./install.sh
 
 | Distribution | Packages |
 |---|---|
-| Fedora | `sudo dnf install python3-gobject gtk4 libadwaita git tmux openssl` |
-| Ubuntu / Debian | `sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 git tmux openssl` |
-| Arch | `sudo pacman -S python-gobject gtk4 libadwaita git tmux openssl` |
+| Fedora | `sudo dnf install python3-gobject gtk4 libadwaita git tmux openssl nodejs-npm` |
+| Ubuntu / Debian | `sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 git tmux openssl nodejs npm` |
+| Arch | `sudo pacman -S python-gobject gtk4 libadwaita git tmux openssl nodejs npm` |
 
 </details>
 
@@ -114,63 +114,26 @@ Console, kitty, foot, WezTerm, Alacritty, Konsole or xterm.
 
 Watch your coding agents and talk to them from your phone, wherever you are.
 
-1. Press the phone button at the top of the sidebar (or **Main Menu → Remote Access**) and turn on **Remote Access**.
-2. Point your phone's camera at the QR code and open the link. When your computer is reachable over IPv6
-   ("Ready, from anywhere with IPv6") that works on mobile data too; otherwise be on the same Wi-Fi. The phone warns
-   that the connection isn't private (see below): go on.
+1. Press the phone button at the top of the sidebar (or **Main Menu → Remote Access**) and press **Set Up**
+   next to **Cloudflare**. That's the one click: if you aren't signed in to Cloudflare yet, your browser
+   opens to sign in (a free account is enough, no card), and Ideas puts your own Worker on your account,
+   gives it this computer's secret and connects. The status turns to **Ready, from anywhere**.
+2. Point your phone's camera at the QR code and open the link, on Wi-Fi or mobile data.
 3. Ideas asks whether to let that phone link: press **Allow**. That's it: the phone is linked from then on,
    wherever it is, like WhatsApp Web. Add the page to your Home Screen to open it like an app.
-5. Your phone lists the agents running on your computer. Tap one to see its screen as it changes, type a
+4. Your phone lists the agents running on your computer. Tap one to see its screen as it changes, type a
    prompt, or use the keys under it: **Esc**, **⏎**, **↑ ↓**, **1 2 3** for Claude's questions, **Tab**, **Ctrl C**.
    **＋** starts Claude Code, Codex or OpenRouter in any list's project folder, with or without a prompt.
 
-**Your computer is the server.** Unless you use your own Cloudflare Worker, nothing sits in between: no
-relay, no account, no cloud. Ideas serves
-the phone's page itself over HTTPS (TLS 1.3 only) on port 47800, with a certificate your computer makes
-for itself with `openssl`. No authority vouches for that certificate, so your phone warns that the connection
-isn't private: tap **Advanced** / **Show Details** and go on. That warning isn't what protects you; the
-phone's own key is (below).
-
-**Reach.**
-
-- *Anywhere* (the default) asks your router to open port 47800 to your computer (UPnP, which most home
-  routers have on) and puts your public address in the QR code, so the link works from any network.
-  - If your router doesn't do UPnP but your computer has a public IPv6 address of its own (Xfinity and many
-    other providers give one), Ideas uses that: nothing to open, and the QR code works on mobile data too.
-    The dialog says **Ready, from anywhere with IPv6**. Networks without IPv6 can't reach it that way.
-  - Otherwise, forward TCP port 47800 to your computer in the router's settings
-    and type your public IP address, or better a free dynamic DNS name (DuckDNS, No-IP…), under
-    **Public Address**. Your provider may change your public IP now and then; a DNS name keeps the link working.
-  - If your internet provider shares one public address between customers (CGNAT, common on mobile
-    and some fibre connections), nothing from outside can reach your computer; the dialog says so, and
-    it works on your Wi-Fi only. Ask your provider for a public IP address to fix that.
-  - Some routers can't open their own public address from inside your home: if the page doesn't load
-    while your phone is on your Wi-Fi, scan with Wi-Fi off.
-- *Anywhere, through Cloudflare* goes through **your own free Cloudflare Worker** (see below): it works
-  from any network with no router settings, and the phone sees a proper certificate, so no warning.
-- *Same Wi-Fi only* uses your computer's local address and opens nothing on the router.
-
-**Your own Cloudflare Worker.** If your router won't open a port (no UPnP, CGNAT, no IPv6), put a free
-Cloudflare Worker in between. It's yours, on your Cloudflare account: Ideas ships the code (`relay/`) and
-never uses anyone else's. Your computer keeps one connection open to the Worker; the Worker passes your
-phone's requests down it and Ideas answers them, so who may do what is still decided on your computer
-(each linked phone's key). In Ideas: **Remote Access → Cloudflare Worker → Connect…**, which shows these
-steps with copy buttons:
-
-1. Make a free account at [dash.cloudflare.com](https://dash.cloudflare.com/sign-up) (no card needed).
-2. In a terminal (needs [Node.js](https://nodejs.org)), in Ideas' `relay` folder:
-   `npx wrangler login && npx wrangler deploy`. The last lines print your Worker's address, like
-   `https://ideas-relay.yourname.workers.dev`. (The first time, Cloudflare asks you to pick a
-   workers.dev subdomain.)
-3. `npx wrangler secret put IDEAS_SECRET`, and paste the secret Ideas shows (copy button). Only your
-   Worker and your computer know it; without it the Worker won't take your computer's connection.
-4. Paste the Worker's address in Ideas and press **Connect**. The status turns to
-   **Ready, from anywhere through Cloudflare**, and the QR code uses the Worker's address.
-
-The free plan is plenty (one Durable Object holds the connection). Cloudflare carries the traffic between
-your phone and your computer, so it can see it, as it can for any site behind it; use the direct ways
-above if you'd rather nothing sat in between. Try it without an account: `npx wrangler dev` in `relay/`
-(with `IDEAS_SECRET="…"` in `relay/.dev.vars`) and connect Ideas to `http://localhost:8787`.
+**How your phone reaches this computer.** Through **your own** free Cloudflare Worker (the code is in
+`relay/`; Ideas never uses anyone else's). Your computer keeps one connection open to the Worker; the
+Worker passes your phone's requests down it and Ideas answers them, so who may do what is still decided
+on your computer. Ideas' own server listens on this computer only (127.0.0.1): nothing on your network or
+the internet can reach it directly, and there's no router to set up. Cloudflare carries the traffic
+between your phone and your computer, so it can see it, as it can for any site behind it. Set Up needs
+[Node.js](https://nodejs.org) (it runs Cloudflare's own tool, `wrangler`); the installer adds it. If Set Up
+says to, pick your free workers.dev subdomain once in the Cloudflare dashboard (Workers & Pages) and press
+it again. **Set Up Again** redeploys the Worker, for example after an update.
 
 **How it reaches the agents.** With Remote Access on, the agents Ideas opens run inside
 [tmux](https://github.com/tmux/tmux), on a tmux server of their own (`tmux -L ideas`, so your own tmux is
@@ -190,13 +153,12 @@ or typed into: no program can do that to another terminal. To scroll in a window
   Allow** on the computer.
 - **Unlink** a device in the dialog (or **Unlink All**), or from the phone's own menu, and its key stops
   working at once.
-- Only go past the "not private" warning for your own computer's address. If it ever shows up again for an
-  address your phone already uses, something else may be pretending to be your computer: don't go on.
 - **Everything linked devices do is logged** (what they typed, which keys, what they started, from which
   address) in `~/.local/share/ideas/remote/audit.log`: **Show Activity Log** in the dialog. Failed and
   refused linking attempts are logged too. The dialog shows when and from where each device was last active.
-- Too many wrong linking codes pause linking for a while. One address can't hold more than a few
-  connections, so flooding it from one place doesn't lock you out. Slow or silent connections are dropped.
+- Too many wrong linking codes pause linking for a while. Slow or silent connections are dropped.
+- Only your Worker can pass requests to your computer: it has to show the secret only it and your
+  computer know (made by Ideas, kept in `~/.local/share/ideas/remote/relay.json`, readable by you alone).
 - The page itself allows no scripts or connections to anywhere but your computer (a strict Content
   Security Policy) and can't be framed by another site.
 - A phone can only reach the agents' terminals: start an agent in a folder you linked to a list, type
@@ -206,7 +168,7 @@ Keep in mind that a linked phone can type anything into those terminals, the sam
 so treat it like your keyboard: lock it, and unlink it if you lose it.
 
 It keeps running when Ideas is closed (as the systemd user unit `ideas-remote`), until you turn it off.
-It needs `tmux` and `openssl`, which the installer adds. From a terminal, `python3 ideas_remote.py` shows its status.
+It needs `tmux`, `openssl` and Node.js, which the installer adds. From a terminal, `python3 ideas_remote.py` shows its status.
 
 ## Commit and push
 

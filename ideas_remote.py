@@ -13,15 +13,11 @@ leaves the agent running, and `tmux -L ideas attach` brings it back.  Agents you
 inside your own tmux show up too.  Agents started in a plain terminal are listed, but can't be read
 or typed into: no program can do that to another terminal.
 
-How the phone reaches this computer.  This computer is the server: nothing in between.  The service is
-a small HTTPS server on port 47800, with a certificate this computer makes for itself (so phones warn
-once before opening it).  "Anywhere" asks your router to open that port to this computer (UPnP) and
-tells linked phones the router's public address.  If the router won't (no UPnP) but this computer has a
-public IPv6 address of its own, linked phones use that: no port to open, and it works wherever the phone
-has IPv6 (mobile data usually does), as long as the router's firewall lets incoming IPv6 in.  Otherwise
-forward the port yourself and enter your public address or a dynamic DNS name.  A phone on your Wi-Fi
-that comes over IPv6 counts as on your network (its address is in your Wi-Fi's prefix).  "Same Wi-Fi
-only" uses the local address only.
+How the phone reaches this computer.  Through your own free Cloudflare Worker (relay/worker.js), set up
+with one click (cloudflare_setup: sign in to Cloudflare in the browser, deploy, give it this computer's
+secret).  This computer keeps one WebSocket open to the Worker (RelayClient); the Worker passes the
+phone's requests down it, and they're answered by a small HTTPS server that listens on this computer
+only (127.0.0.1), so nothing on your network or the internet can reach it directly.
 
 Who can use it.  Only linked devices, like WhatsApp Web.  Linking: scan the QR code (its one-time code sits
 after the "#", which browsers never send; it works for PAIR_SECONDS, only while the Link a Device dialog is
@@ -33,13 +29,14 @@ so unlinking takes effect at once.  Everything goes over TLS 1.3.  What linked d
 The app runs the service as the systemd user unit ideas-remote, so it keeps going when Ideas is
 closed, until you turn Remote Access off.
 
-    python3 -I ideas_remote.py --serve --data=… [--reach=anywhere|lan] [--host=my.dyndns.org]
+    python3 -I ideas_remote.py --serve --data=…
     python3 -I ideas_remote.py             its status, as JSON
 """
 
 import base64
 import contextlib
 import fcntl
+import glob
 import hashlib
 import hmac
 import http.client
@@ -56,9 +53,7 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # run with -I: find ideas_agents
@@ -77,7 +72,6 @@ PAIR_SECONDS = 90           # how long a pairing code works
 PORT = 47800                # the port it serves on (another one if that's taken, kept from then on)
 MAX_BODY = 256 * 1024
 
-REACHES = {"anywhere": "Anywhere", "cloudflare": "Anywhere, through Cloudflare", "lan": "Same Wi-Fi only"}
 RELAY = os.path.join(REMOTE_DIR, "relay.json")        # your Cloudflare Worker: {"url", "secret"}
 RELAY_TOKEN = secrets.token_hex(16)   # the relay client's requests to this process's own server carry it
 
@@ -338,82 +332,6 @@ def audit(device, ip, action, detail=""):
             f.write(line + "\n")
 
 
-def is_local_address(host):
-    """True for an address on your own network (where linking is allowed); False for the internet and for
-    your provider's shared addresses (CGNAT)."""
-    import ipaddress
-    try:
-        a = ipaddress.ip_address(str(host).split("%")[0])
-    except ValueError:
-        return False
-    if a.version == 6 and a.ipv4_mapped:
-        a = a.ipv4_mapped
-    if a.version == 4 and a in ipaddress.ip_network("100.64.0.0/10"):
-        return False
-    if a.is_private or a.is_loopback or a.is_link_local:
-        return True
-    # A phone on your Wi-Fi often comes over IPv6 with a public address: it is on your network when that
-    # address is in one of the prefixes this computer reaches directly (your Wi-Fi's /64), not via a router.
-    return a.version == 6 and any(a in net for net in _onlink_v6())
-
-
-_V6_CACHE = {"at": 0.0, "nets": (), "addr": ""}
-
-
-def _ipv6_state():
-    """(the IPv6 networks on this computer's own links, its public IPv6 address or ""), from `ip`;
-    re-read at most every 30 s (the server asks on every connection)."""
-    import ipaddress
-    if time.time() - _V6_CACHE["at"] < 30:
-        return _V6_CACHE["nets"], _V6_CACHE["addr"]
-    nets, best = [], ""
-    try:
-        routes = json.loads(subprocess.run(["ip", "-6", "-j", "route", "show"], capture_output=True, text=True,
-                                           timeout=5).stdout or "[]")
-        links = json.loads(subprocess.run(["ip", "-6", "-j", "addr", "show", "scope", "global"],
-                                          capture_output=True, text=True, timeout=5).stdout or "[]")
-    except (OSError, subprocess.SubprocessError, ValueError):
-        routes, links = [], []
-    for r in routes:
-        dst = r.get("dst") or ""
-        if r.get("gateway") or dst == "default" or not dst:
-            continue
-        try:
-            net = ipaddress.ip_network(dst if "/" in dst else dst + "/128", strict=False)
-        except ValueError:
-            continue
-        if net.is_global and net.prefixlen >= 48:        # a link's prefix, not something routed far away
-            nets.append(net)
-    # The address phones reach from outside: global, not temporary (those change daily), still preferred.
-    # A DHCPv6 address (/128) first: it stays the same as long as the router keeps this computer's lease.
-    found = []
-    for link in links:
-        for a in link.get("addr_info") or ():
-            if a.get("family") != "inet6" or a.get("temporary") or a.get("deprecated") or a.get("tentative") \
-                    or a.get("preferred_life_time") == 0:
-                continue
-            try:
-                ip = ipaddress.ip_address(a.get("local", ""))
-            except ValueError:
-                continue
-            if ip.is_global:
-                found.append((a.get("prefixlen") != 128, str(ip)))
-    if found:
-        best = sorted(found)[0][1]
-    _V6_CACHE.update(at=time.time(), nets=tuple(nets), addr=best)
-    return _V6_CACHE["nets"], best
-
-
-def _onlink_v6():
-    return _ipv6_state()[0]
-
-
-def public_ipv6():
-    """This computer's own public IPv6 address, or "": phones with IPv6 (most on mobile data) can reach
-    it from anywhere without the router forwarding a port, if the router's firewall lets them in."""
-    return _ipv6_state()[1]
-
-
 # --------------------------------------------------------------------------- the service's status
 
 def _alive(pid):
@@ -425,17 +343,13 @@ def _alive(pid):
 
 
 def status():
-    """For the app: {"running", "url" (the one in the QR code), "lan_url", "public" (url works from outside),
-    "reach", "host", "phase", "error" (it can't run), "note" (what limits it), "fingerprint", "port",
-    "via" (how it's reached from outside: "upnp", "host" (Public Address), "ipv6" or "")}."""
+    """For the app: {"running", "url" (your Worker's address once connected: the one in the QR code, else
+    None), "phase" ("starting" / "ready"), "error" (it can't run), "note" (why it isn't connected)}."""
     st = _read_json(STATUS)
     running = bool(st.get("running")) and _alive(st.get("pid"))
     return {"running": running, "url": st.get("url") if running else None,
-            "lan_url": st.get("lan_url") if running else None, "public": bool(running and st.get("public")),
-            "reach": st.get("reach"), "host": st.get("host") or "", "phase": st.get("phase") if running else "",
-            "error": st.get("error") or "", "note": (st.get("note") or "") if running else "",
-            "via": (st.get("via") or "") if running else "",
-            "fingerprint": st.get("fingerprint") or "", "port": st.get("port")}
+            "phase": st.get("phase") if running else "", "error": st.get("error") or "",
+            "note": (st.get("note") or "") if running else ""}
 
 
 # --------------------------------------------------------------------------- run by the app
@@ -451,17 +365,13 @@ def unit_active():
         return False
 
 
-def start(data_file, reach="anywhere", host=""):
-    """Start the service (it outlives Ideas).  Restarts it if it runs with another reach or public address."""
-    host = (host or "").strip()
-    st = status()
-    if st["running"] and st["reach"] == reach and st["host"] == host:
+def start(data_file, restart=False):
+    """Start the service (it outlives Ideas); restart=True picks up a new Worker."""
+    if status()["running"] and not restart:
         return
     stop()
     py = shutil.which("python3") or sys.executable
-    args = [py, "-I", os.path.abspath(__file__), "--serve", f"--data={data_file}", f"--reach={reach}"]
-    if host:
-        args.append(f"--host={host}")
+    args = [py, "-I", os.path.abspath(__file__), "--serve", f"--data={data_file}"]
     if shutil.which("systemd-run"):
         subprocess.run(["systemctl", "--user", "reset-failed", UNIT], capture_output=True)
         r = subprocess.run(["systemd-run", "--user", "--quiet", f"--unit={UNIT}",
@@ -985,7 +895,7 @@ def make_handler(data_file, devs):
                 if state == "gone":
                     devs.failed()
                 st = _read_json(STATUS)
-                self._send(200, {"status": state, "open": st.get("url") or st.get("lan_url") or ""})
+                self._send(200, {"status": state, "open": st.get("url") or ""})
                 return
             if not url.path.startswith("/api/"):
                 self._error(404, "Not found")
@@ -997,7 +907,7 @@ def make_handler(data_file, devs):
                 if url.path == "/api/me":
                     st = _read_json(STATUS)
                     self._send(200, {"device": dev.get("name"), "host": socket.gethostname(),
-                                     "url": st.get("url") or "", "public": bool(st.get("public"))})
+                                     "url": st.get("url") or ""})
                 elif url.path == "/api/sessions":
                     found = []
                     for s in list_sessions():
@@ -1092,44 +1002,8 @@ def make_handler(data_file, devs):
 
 # --------------------------------------------------------------------------- this computer as the server
 
-def wifi_name():
-    """The name of the Wi-Fi network this computer is on, or "" (wired, or NetworkManager isn't there).
-    Re-read at most every 10 s: the dialog asks every couple of seconds."""
-    if time.time() - _WIFI_CACHE[0] < 10:
-        return _WIFI_CACHE[1]
-    _WIFI_CACHE[:] = [time.time(), _wifi_name()]
-    return _WIFI_CACHE[1]
-
-
-_WIFI_CACHE = [0.0, ""]
-
-
-def _wifi_name():
-    try:
-        out = subprocess.run(["nmcli", "-t", "-f", "ACTIVE,SSID", "dev", "wifi"], capture_output=True, text=True,
-                             timeout=3).stdout
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    for line in out.splitlines():
-        if line.startswith("yes:"):
-            return line[4:].replace("\\:", ":")
-    return ""
-
-
-def lan_address():
-    """This computer's address on the local network (no packet is sent)."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.connect(("192.0.2.1", 9))
-        return s.getsockname()[0]
-    except OSError:
-        return "127.0.0.1"
-    finally:
-        s.close()
-
-
 class Server(ThreadingHTTPServer):
-    """HTTPS on every address of this computer (IPv6 and IPv4), TLS 1.3 only.
+    """HTTPS on this computer only (127.0.0.1), TLS 1.3: your Worker's requests come in through RelayClient.
 
     Who may do what is decided per request (Devices, by the phone's key).  The handshake happens in each
     connection's own thread, and at most MAX_CONNECTIONS are served at once."""
@@ -1143,13 +1017,7 @@ class Server(ThreadingHTTPServer):
         self.context = context
         self.slots = threading.BoundedSemaphore(self.MAX_CONNECTIONS)
         self.per_ip, self.per_ip_lock = {}, threading.Lock()
-        try:
-            self.address_family = socket.AF_INET6
-            super().__init__(("::", port), handler, bind_and_activate=False)
-            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-        except (OSError, AttributeError):
-            self.address_family = socket.AF_INET
-            super().__init__(("0.0.0.0", port), handler, bind_and_activate=False)
+        super().__init__(("127.0.0.1", port), handler, bind_and_activate=False)
         try:
             self.server_bind()
             self.server_activate()
@@ -1248,6 +1116,74 @@ def set_relay_url(url):
         d["secret"] = secrets.token_urlsafe(32)
     _write_json(RELAY, d)
     return d["url"]
+
+
+WRANGLER = "wrangler@4"
+ANSI_CODES = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def cloudflare_setup(progress=lambda text: None):
+    """One click: sign in to Cloudflare (in the browser, if not signed in yet), deploy relay/ to your account
+    as the Worker "ideas-relay", give it this computer's secret, and remember its address.  progress(text)
+    hears each step.  Returns the Worker's address; raises Problem with what to do if a step fails."""
+    # Apps opened from the app grid may not have ~/.local/bin and the like on their PATH: look there too.
+    home = os.path.expanduser("~")
+    extra = [os.path.join(home, d) for d in (".local/bin", "bin", ".volta/bin", ".npm-global/bin")] + \
+        sorted(glob.glob(os.path.join(home, ".nvm/versions/node/*/bin")))[-1:] + ["/usr/local/bin"]
+    path = os.pathsep.join([os.environ.get("PATH", "")] + extra)
+    npx = shutil.which("npx", path=path)
+    if not npx:
+        raise Problem("Install Node.js first (it runs Cloudflare's own tool), then press Set Up again.")
+    work = os.path.join(REMOTE_DIR, "worker")           # wrangler writes its state next to the code
+    os.makedirs(work, mode=0o700, exist_ok=True)
+    for name in ("worker.js", "wrangler.toml"):
+        shutil.copyfile(os.path.join(HERE, "relay", name), os.path.join(work, name))
+    env = dict(os.environ, NO_COLOR="1", FORCE_COLOR="0", WRANGLER_SEND_METRICS="false",
+               PATH=os.pathsep.join([os.path.dirname(npx), path]))    # npx starts `node` from the PATH
+
+    def wrangler(*args, stdin=None, timeout=300):
+        try:
+            r = subprocess.run([npx, "-y", WRANGLER, *args], cwd=work, env=env, input=stdin, text=True,
+                               capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            raise Problem("Cloudflare took too long. Press Set Up again.") from e
+        return r.returncode, ANSI_CODES.sub("", (r.stdout or "") + (r.stderr or ""))
+
+    def why(out):
+        lines = [ln.strip(" ▲✘[]") for ln in out.splitlines() if ln.strip() and not ln.startswith(("npm ", " ⛅", "─"))]
+        return (lines[-1] if lines else "no answer")[:300]
+
+    progress("Checking your Cloudflare sign-in…")
+    code, out = wrangler("whoami", timeout=180)
+    if code or "not authenticated" in out.lower():
+        progress("Sign in to Cloudflare in your browser, then come back here…")
+        code, out = wrangler("login", timeout=600)
+        if code:
+            raise Problem(f"Signing in to Cloudflare didn't finish ({why(out)}). Press Set Up again.")
+        code, out = wrangler("whoami", timeout=180)
+    accounts = list(dict.fromkeys(re.findall(r"\b[0-9a-f]{32}\b", out)))
+    if accounts:
+        env["CLOUDFLARE_ACCOUNT_ID"] = accounts[0]      # more than one: the first, wrangler can't ask here
+
+    progress("Putting your Worker on Cloudflare…")
+    code, out = wrangler("deploy")
+    if code:
+        if "workers.dev" in out and "subdomain" in out.lower():
+            raise Problem("Pick your free workers.dev subdomain first: dash.cloudflare.com → Workers & Pages "
+                          "(it asks the first time). Then press Set Up again.")
+        raise Problem(f"Cloudflare didn't take the Worker: {why(out)}")
+    found = re.findall(r"https://[A-Za-z0-9.-]+\.workers\.dev", out)
+    if not found:
+        raise Problem("The Worker is on Cloudflare, but its address didn't show up. Turn on its workers.dev "
+                      "route in the Cloudflare dashboard, then press Set Up again.")
+    url = found[-1]
+
+    progress("Giving it this computer's secret…")
+    code, out = wrangler("secret", "put", "IDEAS_SECRET", stdin=relay_secret() + "\n")
+    if code:
+        raise Problem(f"Cloudflare didn't take the secret: {why(out)}")
+    progress("Connecting…")
+    return set_relay_url(url)
 
 
 class RelayClient(threading.Thread):
@@ -1442,151 +1378,9 @@ class RelayClient(threading.Thread):
             self._send(1, json.dumps(out).encode())
 
 
-# -- opening the port on your router (UPnP), standard library only
-
-UPNP_SERVICES = ("urn:schemas-upnp-org:service:WANIPConnection:2", "urn:schemas-upnp-org:service:WANIPConnection:1",
-                 "urn:schemas-upnp-org:service:WANPPPConnection:1")
-_direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))     # the router is local: never via a proxy
-
-
-def _ssdp_locations(lan_ip, wait=2.5):
-    """Where the routers on this network that answer UPnP describe themselves."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
-    found = []
-    try:
-        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
-        with contextlib.suppress(OSError):
-            s.bind((lan_ip, 0))
-        for st in ("urn:schemas-upnp-org:device:InternetGatewayDevice:1",
-                   "urn:schemas-upnp-org:device:InternetGatewayDevice:2", *UPNP_SERVICES):
-            msg = (f'M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\nMX: 2\r\n'
-                   f"ST: {st}\r\n\r\n")
-            s.sendto(msg.encode(), ("239.255.255.250", 1900))
-        end = time.time() + wait
-        while time.time() < end:
-            s.settimeout(max(0.05, end - time.time()))
-            try:
-                data, _ = s.recvfrom(4096)
-            except OSError:
-                break
-            m = re.search(rb"^location:\s*(\S+)", data, re.I | re.M)
-            if m and m.group(1).decode(errors="replace") not in found:
-                found.append(m.group(1).decode(errors="replace"))
-    except OSError:
-        pass
-    finally:
-        s.close()
-    return found
-
-
-def _upnp_control(location):
-    """(control URL, service type) of the router's WAN connection service, from its description."""
-    import xml.etree.ElementTree as ET
-    with _direct.open(location, timeout=5) as r:
-        root = ET.fromstring(r.read())
-    base = next((e.text for e in root.iter() if e.tag.endswith("URLBase") and e.text), None) or location
-    for svc in root.iter():
-        if not svc.tag.endswith("service"):
-            continue
-        kids = {c.tag.rsplit("}", 1)[-1]: (c.text or "").strip() for c in svc}
-        if kids.get("serviceType") in UPNP_SERVICES and kids.get("controlURL"):
-            return urllib.parse.urljoin(base, kids["controlURL"]), kids["serviceType"]
-    return None
-
-
-class UPnPError(Exception):
-    def __init__(self, code, text):
-        super().__init__(f"{code} {text}".strip())
-        self.code = code
-
-
-def _soap(control, stype, action, args=()):
-    from xml.sax.saxutils import escape
-    body = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
-            's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
-            f'<u:{action} xmlns:u="{stype}">' + "".join(f"<{k}>{escape(str(v))}</{k}>" for k, v in args) +
-            f"</u:{action}></s:Body></s:Envelope>")
-    req = urllib.request.Request(control, data=body.encode(), method="POST", headers={
-        "Content-Type": 'text/xml; charset="utf-8"', "SOAPAction": f'"{stype}#{action}"'})
-    try:
-        with _direct.open(req, timeout=6) as r:
-            text = r.read().decode(errors="replace")
-    except urllib.error.HTTPError as e:
-        text = e.read().decode(errors="replace")
-        code = re.search(r"<errorCode>(\d+)</errorCode>", text)
-        desc = re.search(r"<errorDescription>([^<]*)</errorDescription>", text)
-        raise UPnPError(int(code.group(1)) if code else e.code, desc.group(1) if desc else "") from e
-    return dict(re.findall(r"<(New\w+)>([^<]*)</New\w+>", text))
-
-
-class Router:
-    """Keeps a port on your router open to this computer (UPnP), and knows the router's public address."""
-
-    def __init__(self):
-        self.control = self.stype = None
-        self.external_port = None
-        self.lease = 3600
-
-    def find(self, lan_ip):
-        for loc in _ssdp_locations(lan_ip):
-            with contextlib.suppress(OSError, ValueError, Exception):
-                found = _upnp_control(loc)
-                if found:
-                    self.control, self.stype = found
-                    return True
-        return False
-
-    def open(self, port, lan_ip):
-        """Map an outside port to `port` on this computer: the port it got, and the public address."""
-        if not self.control and not self.find(lan_ip):
-            raise Problem("it doesn't answer UPnP, or UPnP is turned off in its settings")
-        last = None
-        for ext in [self.external_port or port] + [port + i for i in range(1, 8)]:
-            for lease in (self.lease, 0):
-                try:
-                    _soap(self.control, self.stype, "AddPortMapping", [
-                        ("NewRemoteHost", ""), ("NewExternalPort", ext), ("NewProtocol", "TCP"),
-                        ("NewInternalPort", port), ("NewInternalClient", lan_ip), ("NewEnabled", 1),
-                        ("NewPortMappingDescription", "Ideas Remote Access"), ("NewLeaseDuration", lease)])
-                    self.external_port, self.lease = ext, lease
-                    ip = _soap(self.control, self.stype, "GetExternalIPAddress").get("NewExternalIPAddress", "")
-                    return ext, ip
-                except UPnPError as e:
-                    last = e
-                    if e.code == 725:           # only permanent mappings: try again with lease 0
-                        continue
-                    break                       # 718: that outside port is taken; try the next one
-                except OSError as e:
-                    self.control = None
-                    raise Problem("the router stopped answering") from e
-        raise Problem(f"the router said no ({last})")
-
-    def close(self):
-        if self.control and self.external_port:
-            with contextlib.suppress(Exception):
-                _soap(self.control, self.stype, "DeletePortMapping", [
-                    ("NewRemoteHost", ""), ("NewExternalPort", self.external_port), ("NewProtocol", "TCP")])
-
-
-def reachable_from_outside(ip):
-    """False for an address the internet can't reach: private, or your provider's shared one (CGNAT)."""
-    import ipaddress
-    try:
-        a = ipaddress.ip_address(ip)
-    except ValueError:
-        return False
-    return not (a.is_private or a.is_loopback or a.is_unspecified or a in ipaddress.ip_network("100.64.0.0/10"))
-
-
-def _url(host, port):
-    host = f"[{host}]" if ":" in host and not host.startswith("[") else host
-    return f"https://{host}" + ("" if port == 443 else f":{port}")
-
-
-def serve(data_file, reach, public_host=""):
-    st = {"running": True, "pid": os.getpid(), "reach": reach, "host": public_host, "url": None, "lan_url": None,
-          "public": False, "via": "",
-          "phase": "starting", "error": "", "note": "", "fingerprint": "", "port": None, "started": time.time()}
+def serve(data_file):
+    st = {"running": True, "pid": os.getpid(), "url": None, "phase": "starting", "error": "", "note": "",
+          "started": time.time()}
 
     def save(**changes):
         st.update(changes)
@@ -1594,21 +1388,20 @@ def serve(data_file, reach, public_host=""):
     save()
     ensure_tmux_conf()
     try:
-        cert, key, fingerprint = ensure_certificate()
-        contexts = tls_context(cert, key)
+        cert, key, _fingerprint = ensure_certificate()
+        context = tls_context(cert, key)
         forget_certificate_devices()
         handler = make_handler(data_file, Devices())
         port = int(_read_json(CONFIG).get("port") or PORT)
         try:
-            server = Server(port, handler, contexts)
+            server = Server(port, handler, context)
         except OSError:
-            server = Server(0, handler, contexts)
+            server = Server(0, handler, context)
             port = server.server_address[1]
             update_config(lambda c: c.__setitem__("port", port))
     except (Problem, OSError, ssl.SSLError) as e:
         save(running=False, phase="", error=str(e))
         return
-    save(port=port, fingerprint=fingerprint)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=launchers, daemon=True).start()       # find the agents before the phone asks
 
@@ -1622,75 +1415,24 @@ def serve(data_file, reach, public_host=""):
         watchdog.start()
     signal.signal(signal.SIGTERM, on_term)
     signal.signal(signal.SIGINT, on_term)
-    router = Router()
-    renewed, lan_before, v6_before, upnp_ok = 0, None, None, False
-    relay, cf = None, relay_settings() if reach == "cloudflare" else {}
-    if cf.get("url") and cf.get("secret"):
+    cf = relay_settings()
+    relay = None
+    if cf["url"] and cf["secret"]:
         relay = RelayClient(cf["url"], cf["secret"], port, wake.set)
         relay.start()
     try:
         while not stopping.is_set():
-            lan = lan_address()
-            lan_url = _url(lan, port)
-            v6 = public_ipv6() if reach == "anywhere" else ""
-            if reach == "lan":
-                save(url=lan_url, lan_url=lan_url, public=False, via="", phase="ready", error="", note="")
-            elif reach == "cloudflare":
-                if not relay:
-                    save(url=lan_url, lan_url=lan_url, public=False, via="", phase="ready", error="",
-                         note="Connect to a Cloudflare Worker first (the button above). Until then it works on "
-                              "your Wi-Fi.")
-                elif relay.state == "connected":
-                    save(url=cf["url"], lan_url=lan_url, public=True, via="relay", phase="ready", error="", note="")
-                else:
-                    save(url=lan_url, lan_url=lan_url, public=False, via="", phase="ready", error="",
-                         note=(relay.error or "Connecting to your Cloudflare Worker…") +
-                              " Until then it works on your Wi-Fi.")
-            elif (lan != lan_before or v6 != v6_before or time.time() - renewed > (router.lease or 3600) / 2
-                  or not upnp_ok and time.time() - renewed > 300):
-                lan_before, v6_before, renewed = lan, v6, time.time()
-                try:
-                    ext_port, ip = router.open(port, lan)
-                    upnp, why = True, ""
-                except Problem as e:
-                    ext_port, ip, upnp, why = port, "", False, str(e)
-                upnp_ok = upnp
-                forward = (f"To use it where there's no IPv6 too, forward TCP port {port} to {lan} in your "
-                           "router's settings (on Xfinity: the Xfinity app → WiFi → Port forwarding), or turn on "
-                           "UPnP there.")
-                if public_host:
-                    note = "" if upnp else (f"Make sure your router forwards TCP port {port} to {lan} "
-                                            f"(its UPnP didn't answer).")
-                    save(url=_url(public_host, ext_port), lan_url=lan_url, public=True, via="host", phase="ready",
-                         error="", note=note)
-                elif upnp and reachable_from_outside(ip):
-                    save(url=_url(ip, ext_port), lan_url=lan_url, public=True, via="upnp", phase="ready", error="",
-                         note="")
-                elif v6:
-                    # No port to open: this computer has a public IPv6 address of its own, so phones with IPv6
-                    # (most phones on mobile data) come straight here.
-                    cgnat = (f" Your router's IPv4 address ({ip}) is shared with other customers (CGNAT)."
-                             if upnp else "")
-                    save(url=_url(v6, port), lan_url=lan_url, public=True, via="ipv6", phase="ready", error="",
-                         note=f"Reached from outside over IPv6 ({v6}), which works where your phone has IPv6 "
-                              f"(mobile data usually does).{cgnat} {forward}")
-                elif upnp:
-                    save(url=lan_url, lan_url=lan_url, public=False, via="", phase="ready", error="",
-                         note=f"Your router's outside address ({ip}) is shared with other customers of your internet "
-                              "provider (CGNAT), so this computer can't be reached from outside. It works on your "
-                              "Wi-Fi; ask your provider for a public IP address to use it anywhere.")
-                else:
-                    save(url=lan_url, lan_url=lan_url, public=False, via="", phase="ready", error="",
-                         note=f"Your router didn't open port {port} to this computer: {why}. "
-                              f"In your router's settings, forward TCP port {port} to {lan}, then enter your "
-                              "public address or a dynamic DNS name under Public Address. Until then it works on "
-                              "your Wi-Fi.")
+            if not relay:
+                save(url=None, phase="ready", error="", note="Set up Cloudflare first.")
+            elif relay.state == "connected":
+                save(url=cf["url"], phase="ready", error="", note="")
+            else:
+                save(url=None, phase="ready", error="", note=relay.error or "Connecting to your Cloudflare Worker…")
             wake.wait(60)
             wake.clear()
     finally:
         if relay:
             relay.stop()
-        router.close()
         server.shutdown()
         server.server_close()
         save(running=False, url=None, phase="")
@@ -1700,7 +1442,7 @@ def main():
     opts = dict(a[2:].split("=", 1) for a in sys.argv[1:] if a.startswith("--") and "=" in a)
     if "--serve" in sys.argv:
         data = opts.get("data") or os.path.join(DATA_HOME, "ideas", "data.json")
-        serve(data, opts.get("reach") if opts.get("reach") in REACHES else "anywhere", opts.get("host", "").strip())
+        serve(data)
         return
     print(json.dumps(status()))
 
