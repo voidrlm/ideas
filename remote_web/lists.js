@@ -512,6 +512,7 @@ function emptyState(glyph, title, more) {
 }
 
 function renderList(d) {
+  if (drag) { drag.stale = true; return; }          // a to-do is in the air: nothing moves under it
   const body = $('#list-body');
   const frag = document.createDocumentFragment();
   keepBeat();
@@ -646,17 +647,34 @@ function renderList(d) {
 
   let any = false;
   const ids = new Set();
+  const groups = d.groups || [], sortable = !d.kind && !away && !d.search;      // your own list: to-dos can be dragged
   for (const sec of d.sections) {
-    if (!sec.items.length) continue;
+    const place = 'group' in sec;            // somewhere a to-do can be dropped: one of your groups, or none of them
+    if (!sec.items.length && !(place && groups.length)) continue;
     any = true;
-    if (sec.title) {
+    if (place && sec.group) {
+      const more = button('grp-more', undefined, () => groupMenu(d, sec));
+      more.setAttribute('aria-label', `Group ${sec.title}`);
+      more.append(icon('more'));
+      const h = heading(sec.title, el('span', 'num', sec.items.length ? String(sec.items.length) : ''));
+      h.classList.add('grp');
+      h.append(more);
+      frag.append(h);
+    } else if (sec.title) {
       const right = d.kind === 'wallet'
         ? el('span', 'num', [sec.income ? '+' + money(sec.income) : '', sec.spent ? '−' + money(sec.spent) : ''].filter(Boolean).join('   '))
         : null;
       frag.append(heading(sec.title, right));
     }
     const g = el('div', 'group');
-    for (const it of sec.items) { g.append(todoRow(it, d.kind)); ids.add(it.id); }
+    if (place) g.dataset.group = sec.group;
+    for (const it of sec.items) {
+      const row = todoRow(it, d.kind);
+      if (place && sortable) holdToDrag(row, it);
+      g.append(row);
+      ids.add(it.id);
+    }
+    if (place && sec.group && !sec.items.length) g.append(el('p', 'grp-empty', 'Hold a to-do and drag it here'));
     frag.append(g);
   }
   knownIds = ids;
@@ -723,10 +741,146 @@ function openPush() {
   });
 }
 
+// ---------------------------------------------------------------- groups, and dragging to-dos into them
+
+async function newGroup() {
+  const name = await askText('New Group', '', 'Backend, Later, This week…');
+  if (name && name.trim() && listData) op('group_add', { list: listData.id, name: name.trim() });
+}
+
+function groupMenu(d, sec) {
+  menu([['Rename Group', async () => {
+    const name = await askText('Rename Group', sec.title, 'Name');
+    if (name && name.trim()) op('group_rename', { list: d.id, group: sec.group, name: name.trim() });
+  }], ['Delete Group', () => {
+    if (!sec.items.length || confirm(`Delete the group “${sec.title}”? Its to-dos stay in the list.`)) op('group_delete', { list: d.id, group: sec.group });
+  }, 'danger']]);
+}
+
+// Hold a to-do for a moment and it comes loose: drag it up or down, into a group or out of them, and let go.
+const HOLD_MS = 380, HOLD_SLOP = 7;
+let drag = null;                // the to-do in the air: {id, row, ghost, slot, …}
+let hold = null;                // a finger resting on a to-do, not yet long enough: {timer, x, y}
+let dragEnded = 0;              // when the last drag ended (the tap that ends one opens nothing)
+
+function holdToDrag(row, it) {
+  row.dataset.id = it.id;
+  const down = (x, y) => {
+    clearHold();
+    if (x < 28) return;           // the left edge is for swiping back
+    hold = { x, y, timer: setTimeout(() => { hold = null; startDrag(row, it, x, y); }, HOLD_MS) };
+  };
+  row.addEventListener('touchstart', (ev) => { if (ev.touches.length === 1) down(ev.touches[0].clientX, ev.touches[0].clientY); }, { passive: true });
+  row.addEventListener('mousedown', (ev) => { if (ev.button === 0) down(ev.clientX, ev.clientY); });
+}
+
+function clearHold() {
+  if (hold) clearTimeout(hold.timer);
+  hold = null;
+}
+
+function startDrag(row, it, x, y) {
+  if (drag || !row.isConnected) return;
+  const r = row.getBoundingClientRect(), ghost = row.cloneNode(true), slot = el('div', 'drop-slot');
+  ghost.className = 'todo drag-ghost';
+  for (const [k, v] of [['left', r.left], ['top', r.top], ['width', r.width], ['height', r.height]]) ghost.style[k] = v + 'px';
+  slot.style.height = r.height + 'px';
+  document.body.append(ghost);
+  // The row itself stays where it was, faded, so nothing above the finger closes up and slides the list
+  // under it.  A slot its size opens wherever it would land, the other to-dos making room.
+  slot.classList.add('home');
+  row.before(slot);
+  row.classList.add('lifted');
+  $('#list-body').classList.add('dragging');
+  drag = { id: it.id, row, ghost, slot, home: row.parentNode, next: nextRow(slot), x0: x, y0: y, x, y, raf: 0, stale: false };
+  requestAnimationFrame(() => ghost.classList.add('up'));
+  const edge = () => {            // near the top or the bottom, the list scrolls under the finger
+    if (!drag) return;
+    const sc = $('#list-scroll'), box = sc.getBoundingClientRect();
+    const by = drag.y < box.top + 90 ? -Math.ceil((box.top + 90 - drag.y) / 7) : drag.y > box.bottom - 110 ? Math.ceil((drag.y - box.bottom + 110) / 7) : 0;
+    if (by) { sc.scrollTop += by; aim(drag.x, drag.y); }
+    drag.raf = requestAnimationFrame(edge);
+  };
+  drag.raf = requestAnimationFrame(edge);
+  aim(x, y);
+}
+
+// The to-do after this one in its group, the one in the air not counted.
+function nextRow(node) {
+  for (let n = node.nextElementSibling; n; n = n.nextElementSibling) if (n.classList.contains('todo') && !n.classList.contains('lifted')) return n;
+  return null;
+}
+
+// A group with nothing left in it while a to-do is in the air is still somewhere to drop one.
+function markHollow() {
+  for (const g of document.querySelectorAll('#list-body .group[data-group]')) {
+    g.classList.toggle('hollow', !g.querySelector('.todo, .drop-slot:not(.home), .grp-empty'));
+  }
+}
+
+// Where it would land if let go here: the slot goes there.
+function aim(x, y) {
+  const d = drag;
+  d.x = x; d.y = y;
+  d.ghost.style.transform = `translate(${x - d.x0}px, ${y - d.y0}px) scale(1.03)`;
+  const under = document.elementFromPoint(x, y);
+  let g = under && under.closest('#list-body .group[data-group]');
+  const head = !g && under && under.closest('#list-body .heading.grp');
+  if (head) g = head.nextElementSibling;
+  if (g) {                        // (between things, it stays where it last was)
+    const rows = [...g.querySelectorAll('.todo:not(.lifted)')];
+    const next = rows.find((row) => { const r = row.getBoundingClientRect(); return y < r.top + r.height / 2; }) || null;
+    if (d.slot.parentNode !== g || nextRow(d.slot) !== next) {
+      if (next) g.insertBefore(d.slot, next); else g.append(d.slot);
+      d.slot.classList.toggle('home', g === d.home && next === d.next);         // back where it came from: no slot
+    }
+    for (const lit of document.querySelectorAll('#list-body .group.aimed')) if (lit !== g) lit.classList.remove('aimed');
+    g.classList.add('aimed');
+  }
+  markHollow();
+}
+
+async function endDrag(drop) {
+  const d = drag;
+  if (!d) return;
+  drag = null;
+  dragEnded = Date.now();
+  cancelAnimationFrame(d.raf);
+  const group = d.slot.parentNode, next = nextRow(d.slot);
+  const moved = drop && !(group === d.home && next === d.next);
+  if (moved) d.slot.replaceWith(d.row);           // it's there at once; your computer is told, and the list is read again
+  else d.slot.remove();
+  d.row.classList.remove('lifted');
+  d.ghost.remove();
+  $('#list-body').classList.remove('dragging');
+  for (const lit of document.querySelectorAll('#list-body .group.aimed, #list-body .group.hollow')) lit.classList.remove('aimed', 'hollow');
+  if (moved) {
+    const j = await op('place', { id: d.id, group: group.dataset.group, before: next ? next.dataset.id : '' }, true);
+    if (!j && listData && !drag) renderList(listData);          // it couldn't be saved: back where it was
+  } else if (d.stale) refreshList();
+}
+
+function wireDrag() {
+  const move = (ev, x, y) => {
+    if (drag) { ev.preventDefault(); aim(x, y); }
+    else if (hold && Math.hypot(x - hold.x, y - hold.y) > HOLD_SLOP) clearHold();       // it's a scroll, or a swipe
+  };
+  document.addEventListener('touchmove', (ev) => move(ev, ev.touches[0].clientX, ev.touches[0].clientY), { passive: false });
+  document.addEventListener('mousemove', (ev) => move(ev, ev.clientX, ev.clientY));
+  for (const name of ['touchend', 'mouseup']) document.addEventListener(name, () => { clearHold(); endDrag(true); });
+  document.addEventListener('touchcancel', () => { clearHold(); endDrag(false); });
+  document.addEventListener('contextmenu', (ev) => { if (drag || hold) ev.preventDefault(); });
+  // Letting go is not a tap: the to-do under the finger doesn't open.
+  $('#list-body').addEventListener('click', (ev) => {
+    if (Date.now() - dragEnded < 450) { ev.stopPropagation(); ev.preventDefault(); }
+  }, true);
+}
+
 function listMenu() {
   const d = listData;
   if (!d || d.locked) return;
   const items = [];
+  if (!d.kind && !away) items.push(['New Group…', newGroup]);
   if (d.fetch) items.push([d.fetch.label + ' Now', () => op('fetch', { kind: d.fetch.kind })]);
   if (d.git && d.git.repos.length && !d.git.busy) items.push(['Commit and Push…', openPush]);
   if (d.kind === 'shopping') items.push(['Check the Packages', () => op('fetch', { kind: 'packages' })]);
@@ -1092,7 +1246,7 @@ function openItem(it, kind) {
   const d = listData && visible('listv') ? listData : null;
   const wallet = kind === 'wallet';
   const edit = { priority: it.priority || 0, income: !!it.income };
-  let title, notes, amount, moveTo;
+  let title, notes, amount, moveTo, groupOf;
   openSheet(wallet ? 'Entry' : it.messages ? 'Chat' : 'To-do', (body) => {
     title = el('textarea', 'title-input');
     title.rows = 1; title.value = it.title; title.placeholder = 'Title';
@@ -1172,6 +1326,12 @@ function openItem(it, kind) {
       for (const l of homeData.lists) if (l.kind !== 'wallet') moveTo.append(new Option(l.name, l.id));
       if (d) moveTo.value = d.id;
       if (d && moveTo.value === d.id) body.append(field('List', moveTo)); else moveTo = null;
+      if (d && d.groups && d.groups.length) {
+        groupOf = el('select');
+        groupOf.append(new Option('None', ''), ...d.groups.map((g) => new Option(g.name, g.id)));
+        groupOf.value = d.groups.some((g) => g.id === it.group) ? it.group : '';
+        body.append(field('Group', groupOf));
+      }
     }
     const stack = el('div', 'stack');
     if (it.url) {
@@ -1207,6 +1367,7 @@ function openItem(it, kind) {
       if (edit.income !== !!it.income) ch.income = edit.income;
     }
     if (moveTo && d && moveTo.value !== d.id) ch.list = moveTo.value;
+    else if (groupOf && groupOf.value !== (d.groups.some((g) => g.id === it.group) ? it.group : '')) ch.group = groupOf.value;
     if (Object.keys(ch).length > 1) await op('update', ch);
   }
 }
@@ -1276,6 +1437,7 @@ function wireLists() {
   $('#add-form').addEventListener('submit', addToList);
   $('#list-menu').addEventListener('click', listMenu);
   $('#list-push').addEventListener('click', openPush);
+  wireDrag();
   $('#list-fetch').addEventListener('click', () => {
     if (listData && listData.fetch && !listData.fetch.busy) op('fetch', { kind: listData.fetch.kind });
   });

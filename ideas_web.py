@@ -150,7 +150,7 @@ class App:
                     "colors": core.COLOR_NAMES}
 
     def _item(self, it, kind):
-        d = {"id": it["id"], "title": it["title"], "notes": it["notes"], "priority": it["priority"],
+        d = {"id": it["id"], "group": it.get("group") or "", "title": it["title"], "notes": it["notes"], "priority": it["priority"],
              "done": it["done"], "images": list(it["images"]), "working": bool(it.get("claude_run")),
              "agent": it.get("agent") or "", "created": it.get("created") or ""}
         if kind == "wallet":
@@ -225,6 +225,20 @@ class App:
                         title = month
                     out["sections"].append({"title": title, "income": round(inc, 2), "spent": round(sp, 2),
                                             "items": [self._item(it, kind) for it in items]})
+            elif not kind:
+                # A list of your own: its groups, each with what's in it (an empty one too: it's somewhere
+                # to drop a to-do), after the to-dos that are in none.
+                groups = s.list_groups(list_id)
+                out["groups"] = [{"id": g["id"], "name": g["name"]} for g in groups]
+                open_ = [it for it in mine if not it["done"]]
+                out["sections"].append({"title": "", "group": "", "items": [self._item(it, kind) for it in open_
+                                                                           if not s.item_group(it)]})
+                for g in groups:
+                    out["sections"].append({"title": g["name"], "group": g["id"],
+                                            "items": [self._item(it, kind) for it in open_ if s.item_group(it) == g["id"]]})
+                done = sorted((it for it in mine if it["done"]), key=lambda it: it["completed_at"] or "", reverse=True)
+                if show_done and done:
+                    out["sections"].append({"title": "Completed", "items": [self._item(it, kind) for it in done]})
             else:
                 for head, items in s.sections(list_id, show_completed=show_done):
                     out["sections"].append({"title": head or "", "items": [self._item(it, kind) for it in items]})
@@ -335,6 +349,10 @@ class App:
                 ch["amount"] = amount
             if "income" in a:
                 ch["income"] = bool(a["income"])
+        if "group" in a and not self.store.list_kind(it["list_id"]):
+            gid = str(a["group"] or "")
+            if gid != (self.store.item_group(it) or ""):
+                self.store.place_item(it["id"], gid or None)
         if "list" in a and a["list"] != it["list_id"]:
             target = self.store.get_list(str(a["list"]))
             if not target or target.get("kind") == "wallet" or self.store.list_kind(it["list_id"]) == "wallet":
@@ -342,6 +360,37 @@ class App:
             ch["list_id"] = target["id"]
         if ch:
             self.store.update_item(it["id"], **ch)
+
+    # -- groups in a list of your own
+
+    def _own_list(self, a):
+        lst = self.store.get_list(str(a.get("list") or ""))
+        if not lst or not self.store.list_shown(lst["id"]):
+            raise Problem("That list isn't there any more")
+        if lst.get("kind"):
+            raise Problem("Only your own lists can have groups")
+        return lst
+
+    def op_group_add(self, _device, a):
+        group = self.store.add_group(self._own_list(a)["id"], a.get("name") or "")
+        if not group:
+            raise Problem("Give the group a name")
+        return {"group": group["id"]}
+
+    def op_group_rename(self, _device, a):
+        if not self.store.rename_group(self._own_list(a)["id"], str(a.get("group") or ""), a.get("name") or ""):
+            raise Problem("That group isn't there any more")
+
+    def op_group_delete(self, _device, a):
+        if not self.store.delete_group(self._own_list(a)["id"], str(a.get("group") or "")):
+            raise Problem("That group isn't there any more")
+
+    def op_place(self, device, a):
+        """A to-do dragged somewhere: into a group (or out of them all), above another to-do or at the end."""
+        it = self._own_item(a, device)
+        if self.store.list_kind(it["list_id"]):
+            raise Problem("This list keeps its own order")
+        self.store.place_item(it["id"], str(a.get("group") or "") or None, str(a.get("before") or "") or None)
 
     def op_delete(self, device, a):
         it = self._own_item(a, device)

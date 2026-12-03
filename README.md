@@ -165,6 +165,12 @@ tick, edit or delete waits on the phone, marked "Not sent yet", and is sent when
 The Wallet isn't kept when it has a password, images aren't kept, and the agents need your computer.
 Unlinking the phone clears what it kept.
 
+**Groups in a list.** On the phone, a list of your own can be split into groups: **New Group…** in the
+list's menu makes one ("Backend", "Later"…). Hold a to-do for a moment and it comes loose: drag it into a
+group, out of them all, or just up and down to put the list in your order. A to-do's sheet has a **Group**
+field too, and a group's own menu renames or deletes it (its to-dos stay in the list). The app on your
+computer shows the same groups as headings, and its Details dialog has the Group field.
+
 **Commit and push, from the phone.** A list linked to a folder shows a push button at the top when a
 repository in that folder has something uncommitted or unpushed. It opens what would go (each repository,
 its branch, the files), and **Commit and Push** does what the app's own menu does: commits with a message

@@ -2928,6 +2928,16 @@ class ItemDialog(Adw.Dialog):
                                          visible=not self.is_expense)
         self.priority_row.set_selected(item["priority"])
         g.add(self.priority_row)
+        # The list's groups (they're made on the phone page), when it has any.
+        self.groups = self.store.list_groups(item["list_id"])
+        self.group_row = Adw.ComboRow(title="Group", model=Gtk.StringList.new(["None"] + [x["name"] for x in self.groups]),
+                                      visible=bool(self.groups) and not self.is_expense)
+        gids = [x["id"] for x in self.groups]
+        current = self.store.item_group(item)
+        self.group_row.set_selected(gids.index(current) + 1 if current in gids else 0)
+        self.list_row.connect("notify::selected", lambda *_: self.group_row.set_visible(
+            bool(self.groups) and self._selected_list()["id"] == item["list_id"]))
+        g.add(self.group_row)
         body.append(g)
 
         # An unread Teams chat: its messages as a conversation, in place of the notes.
@@ -3130,6 +3140,11 @@ class ItemDialog(Adw.Dialog):
         changes = {k: v for k, v in changes.items() if item.get(k) != v}
         if changes:
             self.store.update_item(self.item_id, **changes)
+        if self.groups and "list_id" not in changes:         # into another group: at the end of it
+            chosen = self.group_row.get_selected()
+            group = self.groups[chosen - 1]["id"] if 0 < chosen <= len(self.groups) else None
+            if group != self.store.item_group(item):
+                self.store.place_item(self.item_id, group)
 
 
 # ===================================================================== Remote Access

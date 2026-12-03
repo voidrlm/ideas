@@ -42,6 +42,7 @@ ITEM_DEFAULTS = {
     "completed_at": None,
     "created": None,
     "claude_sent_at": None,   # last time it was sent to Claude Code
+    "group": None,            # the group of its list it's in (see Store.list_groups), if any
     "claude_run": None,       # id of the Claude Code session working on it; cleared when that finishes
     "agent": None,            # which coding agent it was last sent to ("claude", "codex", "openrouter")
     "images": (),             # file names in Store.images_dir (always replaced, never mutated)
@@ -541,8 +542,71 @@ class Store:
     def update_item(self, item_id, **changes):
         item = self.get_item(item_id)
         if item:
+            if changes.get("list_id", item["list_id"]) != item["list_id"]:
+                changes.setdefault("group", None)       # a group belongs to its list
             item.update(changes)
             self.changed()
+        return item
+
+    # -- groups: a list of your own can be split into named groups ("Backend", "Later"…).  The list keeps
+    #    them, in order, as "groups": [{"id", "name"}]; a to-do says which one it's in with "group".
+
+    def list_groups(self, list_id):
+        lst = self.get_list(list_id)
+        return [g for g in (lst or {}).get("groups") or () if isinstance(g, dict) and g.get("id")] \
+            if lst and not lst.get("kind") else []
+
+    def item_group(self, item):
+        """The id of the group a to-do is in, or None (also when that group has since been deleted)."""
+        gid = item.get("group")
+        return gid if gid and any(g["id"] == gid for g in self.list_groups(item["list_id"])) else None
+
+    def add_group(self, list_id, name):
+        lst, name = self.get_list(list_id), " ".join(str(name).split())[:80]
+        if not lst or lst.get("kind") or not name:
+            return None
+        group = {"id": new_id(), "name": name}
+        lst["groups"] = self.list_groups(list_id) + [group]
+        self.changed()
+        return group
+
+    def rename_group(self, list_id, group_id, name):
+        name = " ".join(str(name).split())[:80]
+        group = next((g for g in self.list_groups(list_id) if g["id"] == group_id), None)
+        if group and name:
+            group["name"] = name
+            self.changed()
+        return group
+
+    def delete_group(self, list_id, group_id):
+        """Take a group away; what was in it stays in the list, in no group."""
+        lst = self.get_list(list_id)
+        if not lst or not any(g["id"] == group_id for g in self.list_groups(list_id)):
+            return False
+        lst["groups"] = [g for g in self.list_groups(list_id) if g["id"] != group_id]
+        for it in self.items:
+            if it["list_id"] == list_id and it.get("group") == group_id:
+                it["group"] = None
+        self.changed()
+        return True
+
+    def place_item(self, item_id, group_id=None, before_id=None):
+        """Put a to-do in a group of its list (None: in none), just above the to-do `before_id`, or at the
+        end of the group when that's None."""
+        item = self.get_item(item_id)
+        if not item:
+            return None
+        groups = {g["id"] for g in self.list_groups(item["list_id"])}
+        item["group"] = group_id if group_id in groups else None
+        before = self.get_item(before_id) if before_id and before_id != item_id else None
+        self.items.remove(item)
+        if before and before["list_id"] == item["list_id"]:
+            self.items.insert(self.items.index(before), item)
+        else:                                   # after the last one that's in that group now
+            same = [i for i, it in enumerate(self.items)
+                    if it["list_id"] == item["list_id"] and self.item_group(it) == item["group"]]
+            self.items.insert(same[-1] + 1 if same else len(self.items), item)
+        self.changed()
         return item
 
     # -- Claude Code sessions
@@ -715,6 +779,10 @@ class Store:
                        for name in names]
             own = [it for it in open_ if not it.get("icloud_id")]
             secs = fetched + [("To-dos" if any(its for _h, its in fetched) else None, own)]
+        elif self.list_groups(list_id):         # your groups, in your order; what's in none of them first
+            groups = self.list_groups(list_id)
+            secs = [(None, [it for it in open_ if not self.item_group(it)])]
+            secs += [(g["name"], [it for it in open_ if self.item_group(it) == g["id"]]) for g in groups]
         else:
             secs = [(None, open_)]
         done = [it for it in mine if it["done"]]

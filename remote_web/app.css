@@ -316,6 +316,29 @@ h1, h2, p { margin: 0; }
 /* A to-do */
 .todo { display: flex; align-items: flex-start; position: relative; overflow: hidden; }
 .todo.born { animation: born 0.45s var(--glide) both; }
+/* groups in a list of your own, and a to-do being dragged into one (holdToDrag in lists.js) */
+.paper .heading.grp { align-items: center; margin: 20px 10px 2px 22px; }
+.paper .heading.grp .num { font-size: 13px; }
+.grp-more { flex: none; width: 36px; height: 32px; border: none; background: none; color: var(--muted); display: grid; place-items: center; padding: 0; border-radius: 10px; }
+.grp-more:active { background: var(--field); }
+.grp-more .ic { width: 20px; height: 20px; }
+.grp-empty { margin: 2px 22px 6px; padding: 13px 14px; border: 1.5px dashed color-mix(in srgb, var(--muted) 40%, transparent); border-radius: 14px; font-size: 14.5px; color: var(--muted); text-align: center; }
+#list-body .group[data-group] .todo { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+#list-body .group[data-group] { transition: background 0.18s; border-radius: 16px; }
+#list-body.dragging .group.hollow { display: block; margin: 6px 22px; padding: 13px 14px; border: 1.5px dashed color-mix(in srgb, var(--muted) 40%, transparent); border-radius: 14px; }
+#list-body.dragging .group.hollow::before { content: "Drop it here"; display: block; font-size: 14.5px; color: var(--muted); text-align: center; }
+#list-body.dragging .group[data-group=""].hollow::before { content: "Drop here to take it out of its group"; }
+#list-body.dragging .group.aimed .grp-empty { display: none; }
+.todo.lifted { opacity: 0.25; }
+.drop-slot.home { display: none; }
+.drop-slot { box-sizing: border-box; border: 1.5px dashed var(--tint); border-radius: 14px; background: color-mix(in srgb, var(--tint) 9%, transparent); background-clip: padding-box; pointer-events: none; }
+#list-body .group[data-group] > .drop-slot { margin: 0 12px; }
+.todo.drag-ghost {
+  position: fixed; z-index: 60; margin: 0; pointer-events: none; background: var(--surface); border-radius: 16px;
+  box-shadow: 0 0 0 0 transparent; transition: box-shadow 0.2s, transform 0.12s ease-out; will-change: transform;
+}
+.todo.drag-ghost.up { box-shadow: 0 18px 40px -12px rgba(0, 0, 0, 0.38), 0 0 0 1.5px color-mix(in srgb, var(--tint) 55%, transparent); }
+@media (prefers-reduced-motion: reduce) { .todo.drag-ghost { transition: none; } }
 @keyframes born { from { opacity: 0; transform: translateY(-10px) scale(0.98); } }
 .todo.leaving { transition: height 0.3s var(--glide), opacity 0.22s; opacity: 0; }
 .todo .check { flex: none; width: 52px; align-self: stretch; border: none; background: none; padding: 13px 0 0 4px; display: flex; justify-content: center; }
