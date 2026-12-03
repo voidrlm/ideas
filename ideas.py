@@ -540,6 +540,7 @@ class IdeasApp(Adw.Application):
         self.launchers = detect_launchers(self.agents)      # what the header buttons can open
         in_background(login_shell_facts, self._got_shell_facts)
         self._watch_claude_runs()
+        self._watch_data_file()
         try:
             os.remove(OLD_AUTOSTART_FILE)
         except OSError:
@@ -626,6 +627,22 @@ class IdeasApp(Adw.Application):
         self._runs_monitor = Gio.File.new_for_path(self.store.claude_runs_dir).monitor_directory(
             Gio.FileMonitorFlags.NONE, None)
         self._runs_monitor.connect("changed", lambda *_: self._queue_claude_check())
+
+    def _watch_data_file(self):
+        """Remote Access (your phone) changes the same file: take its changes in as they happen."""
+        self._data_check_queued = False
+        self._data_monitor = Gio.File.new_for_path(DATA_FILE).monitor_file(Gio.FileMonitorFlags.NONE, None)
+
+        def check():
+            self._data_check_queued = False
+            self.store.reload()             # does nothing if the file is the one Ideas wrote itself
+            return False
+
+        def changed(*_):
+            if not self._data_check_queued:
+                self._data_check_queued = True
+                GLib.timeout_add(150, check)
+        self._data_monitor.connect("changed", changed)
 
     def _queue_claude_check(self):
         if not self._runs_check_queued:
@@ -3183,8 +3200,8 @@ class RemoteDialog(Adw.Dialog):
         g.add(self.cf_row)
         self.cf_busy = None             # what the one-click setup is doing, while it runs
         self.hook_row = Adw.SwitchRow(title="Claude in Any Terminal", active=remote.terminal_hook_on(),
-                                      subtitle="Claude Code you start in a terminal can be reached from your phone "
-                                               "(it runs inside tmux; new terminal windows)")
+                                      subtitle="Claude Code you start in a terminal runs inside tmux, so your phone "
+                                               "can show its terminal screen too (new terminal windows)")
         self.hook_row.connect("notify::active", self._on_hook)
         g.add(self.hook_row)
         self.status_row = Adw.ActionRow(title="Off", subtitle_selectable=True)

@@ -1,0 +1,732 @@
+// Ideas on your phone: the lists.  Everything the app on your computer shows: to-dos, Shopping and its
+// packages, the Wallet with its loans, and what's fetched from Canvas, Teams and iCloud Reminders.
+// (app.js has the shared pieces: api(), the screens, sheets, toasts.)
+'use strict';
+
+const PRIORITY = ['None', 'Low', 'Medium', 'High'];
+const KIND_ICON = { shopping: 'cart', wallet: 'wallet', canvas: 'cap', teams: 'chat', icloud: 'done' };
+
+let homeData = null, homeTimer = null, homeSeen = '';
+let listData = null, listTimer = null, listSeen = '';
+let listId = null, showDone = false;
+let walletTab = 'wallet';       // or 'loans'
+let moneyKind = 'spent';        // or 'income'; what a new Wallet entry is
+let loanSide = 'give';          // or 'get'
+let fetchNote = '';
+let searchTimer = null;
+let currency = '$';
+let sheetDone = null;           // what Done does in the sheet that's open
+let homeDrawn = false;          // the lists have arrived once (they only do that once)
+let knownIds = null;            // the to-dos the open list showed last time, to see which are new
+let counted = false;            // the Wallet's balance has counted up (once per visit)
+const blobs = new Map();        // image name -> object URL
+
+function stopListTimers() {
+  clearTimeout(homeTimer); clearTimeout(listTimer);
+  homeTimer = listTimer = null;
+}
+
+function money(n) {
+  const v = Math.abs(Number(n) || 0);
+  return (n < 0 ? '−' : '') + currency + v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function dayText(iso) {
+  if (!iso) return '';
+  const d = new Date(iso.length <= 10 ? iso + 'T12:00' : iso);
+  if (isNaN(d)) return iso;
+  const today = new Date(), days = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) -
+    new Date(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000);
+  const time = iso.length > 10 ? ', ' + d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
+  if (days === 0) return 'Today' + time;
+  if (days === 1) return 'Tomorrow' + time;
+  if (days === -1) return 'Yesterday' + time;
+  return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) + time;
+}
+
+function overdue(iso) {
+  return !!iso && new Date(iso.length <= 10 ? iso + 'T23:59' : iso) < new Date();
+}
+
+// One change to the lists, then show how things stand now.
+async function op(name, args = {}, quiet = false) {
+  try {
+    const j = await api('api/op', { op: name, ...args });
+    if (j.undo) toast(j.undo, () => op('undo'));
+    else if (j.said && !quiet) toast(j.said);
+    if (visible('listv')) await refreshList();
+    else if (visible('home')) await ($('#search').value.trim() ? runSearch() : refreshHome());
+    return j;
+  } catch (e) {
+    if (!(e instanceof Unlinked)) toast(e.message);
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------- the lists
+
+function openHome() {
+  show('home');
+  if ($('#search').value.trim()) runSearch(); else refreshHome();
+}
+
+async function refreshHome() {
+  clearTimeout(homeTimer);
+  try {
+    const d = await api('api/app');
+    $('#home-offline').hidden = true;
+    currency = d.currency || currency;
+    homeData = d;
+    const seen = JSON.stringify(d);
+    if (seen !== homeSeen) { homeSeen = seen; renderHome(d); }
+  } catch (e) {
+    if (e instanceof Unlinked) return;
+    $('#home-offline').textContent = e.message;
+    $('#home-offline').hidden = false;
+  }
+  if (visible('home')) homeTimer = setTimeout(refreshHome, document.hidden ? 30000 : 5000);
+}
+
+function chevron() {
+  return icon('next', 'chev');
+}
+
+// The built-in lists are tiles in their own colour; your own lists are rows under them.
+function renderHome(d) {
+  const tiles = $('#tiles'), box = $('#lists');
+  tiles.replaceChildren();
+  box.replaceChildren();
+  let i = 0;
+  for (const l of d.lists) {
+    if (l.kind) {
+      const tile = button('tile', undefined, () => openList(l.id, l.name, l.color));
+      tile.style.setProperty('--c', l.color);
+      tile.style.setProperty('--i', i++);
+      const top = el('div', 'top'), glyph = el('span', 'glyph');
+      glyph.append(icon(KIND_ICON[l.kind] || 'lists'));
+      top.append(glyph);
+      if (l.kind === 'wallet') {
+        const v = el('span', 'value small');
+        if (l.locked) v.append(icon('lock')); else v.textContent = money(l.balance || 0);
+        top.append(v);
+      } else {
+        const n = l.count + (l.packages || 0);
+        top.append(el('span', 'value', n ? String(n) : ''));
+      }
+      tile.append(top, el('span', 'name', l.name));
+      tiles.append(tile);
+    } else {
+      const row = button('row-btn', undefined, () => openList(l.id, l.name, l.color));
+      row.style.setProperty('--i', i++);
+      const dot = el('span', 'dot');
+      dot.style.setProperty('--c', l.color);
+      row.append(dot, el('span', 'row-name', l.name));
+      if (l.count) row.append(el('span', 'row-count', String(l.count)));
+      row.append(chevron());
+      box.append(row);
+    }
+  }
+  if (!homeDrawn) {
+    homeDrawn = true;
+    for (const b of [tiles, box]) b.classList.add('stagger');
+    setTimeout(() => { for (const b of [tiles, box]) b.classList.remove('stagger'); }, 1400);
+  }
+}
+
+async function runSearch() {
+  const q = $('#search').value.trim();
+  $('#lists').hidden = !!q;
+  $('#tiles').hidden = !!q;
+  $('#results').hidden = !q;
+  if (!q) { refreshHome(); return; }
+  clearTimeout(homeTimer);
+  try {
+    const d = await api('api/list?q=' + encodeURIComponent(q));
+    if ($('#search').value.trim() !== q) return;
+    const box = $('#results');
+    box.replaceChildren();
+    const items = d.sections.length ? d.sections[0].items : [];
+    if (!items.length) { const e = el('div', 'empty'); e.append(icon('search'), el('p', '', `Nothing matches “${q}”`)); box.append(e); return; }
+    const g = el('div', 'group');
+    for (const it of items) g.append(todoRow(it, it.amount !== undefined ? 'wallet' : '', it.list));
+    box.append(g);
+  } catch (e) {
+    if (!(e instanceof Unlinked)) toast(e.message);
+  }
+}
+
+async function newList() {
+  const name = await askText('New List', '', 'Name');
+  if (name && name.trim()) op('list_add', { name: name.trim() });
+}
+
+// ---------------------------------------------------------------- one list
+
+function openList(id, name, color) {
+  push('listv');
+  listId = id;
+  listData = null; listSeen = ''; showDone = false; walletTab = 'wallet'; fetchNote = '';
+  knownIds = null; counted = false;
+  $('#listv').style.setProperty('--tint', color || '');
+  $('#listv').classList.remove('scrolled');
+  $('#list-title').textContent = name || '';
+  $('#list-big').textContent = name || '';
+  $('#list-sub').textContent = '';
+  $('#list-body').replaceChildren();
+  $('#list-fetch').hidden = true;
+  $('#add-kind').hidden = true;
+  $('#add-text').value = '';
+  $('#list-scroll').scrollTop = 0;
+  refreshList();
+}
+
+async function refreshList() {
+  clearTimeout(listTimer);
+  if (!listId) return;
+  const id = listId;
+  let busy = false;
+  try {
+    const d = await api(`api/list?id=${encodeURIComponent(id)}${showDone ? '&done=1' : ''}`);
+    if (listId !== id) return;
+    $('#list-offline').hidden = true;
+    currency = d.currency || currency;
+    listData = d;
+    busy = !!(d.fetch && d.fetch.busy);
+    if (d.fetch && d.fetch.note && d.fetch.note !== fetchNote && !busy) { if (fetchNote !== '') toast(d.fetch.note); }
+    if (d.fetch) fetchNote = busy ? '…' : d.fetch.note;
+    const seen = JSON.stringify(d) + walletTab;
+    if (seen !== listSeen) { listSeen = seen; renderList(d); }
+  } catch (e) {
+    if (e instanceof Unlinked) return;
+    $('#list-offline').textContent = e.message;
+    $('#list-offline').hidden = false;
+  }
+  if (visible('listv')) listTimer = setTimeout(refreshList, document.hidden ? 30000 : busy ? 2000 : 4000);
+}
+
+function heading(text, right) {
+  const h = el('div', 'heading');
+  h.append(el('span', '', text), el('span', 'spacer'));
+  if (right) h.append(right);
+  return h;
+}
+
+// Ticking a to-do: the circle fills, the check draws itself, the words are struck through, and (unless
+// completed ones are showing) the row folds away.  Then the computer is told.
+async function tick(row, it) {
+  if (row.dataset.busy) return;
+  row.dataset.busy = '1';
+  const done = !it.done;
+  row.classList.toggle('done', done);
+  await sleep(done ? 520 : 180);
+  if (done && !showDone && visible('listv') && !calm.matches) {
+    row.style.height = row.offsetHeight + 'px';
+    void row.offsetHeight;
+    row.classList.add('leaving');
+    row.style.height = '0px';
+    await sleep(300);
+  }
+  op('done', { id: it.id, done });
+}
+
+function todoRow(it, kind, listName) {
+  const moneyRow = kind === 'wallet';
+  const row = el('div', 'todo' + (it.done ? ' done' : '') + (moneyRow ? ' money' : ''));
+  if (knownIds && !listName && !knownIds.has(it.id)) row.classList.add('born');
+  if (!moneyRow) {
+    const check = button('check p' + (it.priority || 0), undefined, () => tick(row, it));
+    check.setAttribute('aria-label', it.done ? 'Mark as not done' : 'Mark as done');
+    const ring = el('i');
+    ring.append(icon('check'));
+    check.append(ring);
+    row.append(check);
+  }
+  const main = button('main', undefined, () => openItem(it, kind));
+  main.append(el('span', 't', it.title));
+  const first = (it.notes || '').trim();
+  if (first && !it.messages) main.append(el('span', 'n', first));
+  if (it.messages && it.messages.length) {
+    const m = it.messages[it.messages.length - 1];
+    main.append(el('span', 'n', (m.from ? m.from + ': ' : '') + m.text));
+  }
+  const meta = el('span', 'meta');
+  if (listName) meta.append(el('span', 'chip', listName));
+  if (moneyRow && it.day) meta.append(el('span', 'chip', dayText(it.day)));
+  if (it.course) meta.append(el('span', 'chip', it.course));
+  if (it.unread) meta.append(el('span', 'chip accent', `${it.unread} unread`));
+  if (it.due && !it.done) meta.append(el('span', 'chip ' + (overdue(it.due) ? 'bad' : 'warn'), (overdue(it.due) ? 'Overdue, ' : 'Due ') + dayText(it.due)));
+  if (it.working) meta.append(el('span', 'chip accent live', `${AGENT_NAMES[it.agent] || 'An agent'} is on it`));
+  if (it.images && it.images.length) {
+    const c = el('span', 'chip');
+    c.append(icon('image'), String(it.images.length));
+    meta.append(c);
+  }
+  main.append(meta);
+  row.append(main);
+  if (moneyRow) row.append(el('span', 'amount' + (it.income ? ' in' : ''), (it.income ? '+' : '−') + money(it.amount)));
+  return row;
+}
+
+// A row of choices with a thumb that slides to the chosen one.
+function choice(seg, options, value, onPick) {
+  seg.replaceChildren();
+  seg.style.setProperty('--n', options.length);
+  seg.style.setProperty('--i', Math.max(0, options.findIndex(([key]) => key === value)));
+  options.forEach(([key, label], i) => seg.append(button(value === key ? 'on' : '', label, () => {
+    seg.style.setProperty('--i', i);
+    for (const b of seg.children) b.classList.toggle('on', b === seg.children[i]);
+    setTimeout(() => onPick(key), calm.matches ? 0 : 200);
+  })));
+  return seg;
+}
+
+// A number that counts up to where it stands (once, when the Wallet opens).
+function countUp(node, value, format) {
+  if (counted || calm.matches) { node.textContent = format(value); return; }
+  counted = true;
+  const t0 = performance.now(), long = 750;
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / long), eased = 1 - Math.pow(1 - k, 4);
+    node.textContent = format(value * eased);
+    if (k < 1 && node.isConnected) requestAnimationFrame(step); else node.textContent = format(value);
+  };
+  requestAnimationFrame(step);
+}
+
+function emptyState(glyph, title, more) {
+  const e = el('div', 'empty');
+  e.append(icon(glyph), el('p', ''));
+  e.lastChild.append(el('b', '', title));
+  if (more) e.append(el('p', '', more));
+  return e;
+}
+
+function renderList(d) {
+  const body = $('#list-body');
+  const frag = document.createDocumentFragment();
+  keepBeat();
+  $('#listv').style.setProperty('--tint', d.color);
+  $('#list-title').textContent = d.name;
+  $('#list-big').textContent = d.name;
+  $('#list-fetch').hidden = !d.fetch;
+  $('#list-fetch').classList.toggle('spin', !!(d.fetch && d.fetch.busy));
+  $('#list-composer').hidden = !!d.locked;
+  const kindBox = $('#add-kind'), input = $('#add-text');
+  kindBox.hidden = d.kind !== 'wallet';
+  input.placeholder = d.kind === 'shopping' ? 'New item, or a tracking number' : 'New to-do';
+  const open = d.sections.reduce((n, sec) => n + sec.items.filter((it) => !it.done).length, 0);
+  $('#list-sub').textContent = d.locked || d.kind === 'wallet' ? '' :
+    [open ? `${open} to do` : '', d.folder].filter(Boolean).join(' in ');
+
+  if (d.locked) {
+    const lock = el('div', 'lock'), glyph = el('div', 'glyph');
+    glyph.append(icon('lock'));
+    lock.append(glyph, el('p', '', 'The Wallet is locked'));
+    const form = el('form'), pw = el('input');
+    pw.type = 'password'; pw.placeholder = 'Password'; pw.autocomplete = 'off';
+    const go = el('button', 'btn accent', 'Unlock');
+    go.type = 'submit';
+    form.append(pw, go);
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      go.disabled = true;
+      const j = await op('wallet_unlock', { password: pw.value }, true);
+      go.disabled = false;
+      if (!j) { lock.classList.remove('wrong'); void lock.offsetWidth; lock.classList.add('wrong'); pw.select(); }
+    });
+    lock.append(form);
+    body.replaceChildren(lock);
+    return;
+  }
+
+  if (d.kind === 'wallet') {
+    frag.append(choice(el('div', 'seg'), [['wallet', 'Wallet'], ['loans', 'Loans']], walletTab, (key) => {
+      walletTab = key; listSeen = ''; renderList(listData);
+    }));
+    const sum = el('div', 'summary'), big = el('div', 'big'), pair = el('div', 'pair'), a = el('span'), b = el('span');
+    if (walletTab === 'wallet') {
+      const s = d.summary;
+      big.classList.toggle('bad-text', s.balance < 0);
+      const arriving = !counted;                // only when the Wallet opens: later changes just change
+      countUp(big, s.balance, money);
+      const meter = el('div', 'meter'), fill = el('i');
+      meter.append(fill);
+      const part = s.income > 0 ? Math.min(100, Math.round(s.spent / s.income * 100)) : s.spent > 0 ? 100 : 0;
+      if (arriving) requestAnimationFrame(() => requestAnimationFrame(() => { fill.style.width = part + '%'; }));
+      else { fill.style.transition = 'none'; fill.style.width = part + '%'; }
+      a.append('Spent', el('b', '', money(s.spent)));
+      b.append('Income', el('b', 'good-text', money(s.income)));
+      sum.append(el('div', 'label', 'Balance'), big, meter, pair);
+    } else {
+      const t = d.loan_totals;
+      big.classList.toggle('bad-text', t.net < 0);
+      big.textContent = money(Math.abs(t.net));
+      a.append('To get', el('b', 'good-text', money(t.get)));
+      b.append('To give', el('b', '', money(t.give)));
+      sum.append(el('div', 'label', t.net < 0 ? 'You owe, all told' : 'You’re owed, all told'), big, pair);
+      pair.style.marginTop = '12px';
+    }
+    pair.append(a, b);
+    frag.append(sum);
+    const kinds = walletTab === 'wallet' ? [['spent', 'Spent'], ['income', 'Income']] : [['give', 'To give'], ['get', 'To get']];
+    choice(kindBox, kinds, walletTab === 'wallet' ? moneyKind : loanSide, (key) => {
+      if (walletTab === 'wallet') moneyKind = key; else loanSide = key;
+      input.placeholder = walletTab === 'loans' ? 'Kashif 250' : moneyKind === 'income' ? 'Salary 2000' : 'Lunch 12.50';
+    });
+    input.placeholder = walletTab === 'loans' ? 'Kashif 250' : moneyKind === 'income' ? 'Salary 2000' : 'Lunch 12.50';
+  }
+
+  if (d.kind === 'wallet' && walletTab === 'loans') {
+    if (!d.loans.length) frag.append(emptyState('wallet', 'Nobody owes anybody', 'Type a name and an amount below.'));
+    for (const [side, title] of [[true, 'To get'], [false, 'To give']]) {
+      const mine = d.loans.filter((x) => x.get === side);
+      if (!mine.length) continue;
+      frag.append(heading(title));
+      const g = el('div', 'group');
+      for (const x of mine) {
+        const row = button('row-btn plain', undefined, () => openLoan(x));
+        row.append(el('span', 'row-name', x.name), el('span', 'row-count ' + (side ? 'good' : ''), money(x.amount)), chevron());
+        g.append(row);
+      }
+      frag.append(g);
+    }
+    body.replaceChildren(frag);
+    return;
+  }
+
+  const packages = d.packages || [], delivered = d.delivered || [];
+  if (d.kind === 'shopping') {
+    for (const [title, list] of [['On the way', packages], ['Delivered', delivered]]) {
+      if (!list.length) continue;
+      frag.append(heading(title, el('span', 'num', String(list.length))));
+      const g = el('div', 'group');
+      for (const p of list) {
+        const row = button('row-btn pkg', undefined, () => openPackage(p));
+        const glyph = el('span', 'pkg-icon'), b = el('div', 'pkg-body');
+        glyph.append(icon(p.done ? 'done' : 'box'));
+        b.append(el('div', 'row-name', p.name || p.number || 'Package'), el('div', 'pkg-status ' + p.tone, p.status));
+        row.append(glyph, b, chevron());
+        g.append(row);
+      }
+      frag.append(g);
+    }
+    if (packages.length || delivered.length) frag.append(heading('To buy'));
+  }
+
+  let any = false;
+  const ids = new Set();
+  for (const sec of d.sections) {
+    if (!sec.items.length) continue;
+    any = true;
+    if (sec.title) {
+      const right = d.kind === 'wallet'
+        ? el('span', 'num', [sec.income ? '+' + money(sec.income) : '', sec.spent ? '−' + money(sec.spent) : ''].filter(Boolean).join('   '))
+        : null;
+      frag.append(heading(sec.title, right));
+    }
+    const g = el('div', 'group');
+    for (const it of sec.items) { g.append(todoRow(it, d.kind)); ids.add(it.id); }
+    frag.append(g);
+  }
+  knownIds = ids;
+  if (!any && !packages.length && !delivered.length) {
+    frag.append(d.kind === 'wallet' ? emptyState('wallet', 'Nothing in the Wallet yet', 'Type what you spent below, like “Lunch 12.50”.')
+      : d.done_count ? emptyState('done', 'All done')
+      : emptyState(KIND_ICON[d.kind] || 'lists', 'Nothing here yet', d.fetch ? 'Press the arrow at the top to read it now.' : 'Add the first one below.'));
+  }
+  if (d.done_count) {
+    frag.append(button('link-btn center', showDone ? 'Hide completed' : `Show ${d.done_count} completed`, () => {
+      showDone = !showDone;
+      knownIds = null;
+      refreshList();
+    }));
+  }
+  body.replaceChildren(frag);
+}
+
+async function addToList(ev) {
+  ev.preventDefault();
+  const input = $('#add-text'), text = input.value.trim();
+  if (!text || !listId) return;
+  const args = { list: listId, text };
+  if (listData && listData.kind === 'wallet') {
+    args.tab = walletTab === 'loans' ? 'loans' : moneyKind;
+    args.side = loanSide;
+  }
+  input.value = '';
+  const j = await op('add', args);
+  if (!j) input.value = text;
+  else $('#list-scroll').scrollTop = 0;
+}
+
+function listMenu() {
+  const d = listData;
+  if (!d || d.locked) return;
+  const items = [];
+  if (d.fetch) items.push([d.fetch.label + ' Now', () => op('fetch', { kind: d.fetch.kind })]);
+  if (d.kind === 'shopping') items.push(['Check the Packages', () => op('fetch', { kind: 'packages' })]);
+  if (d.done_count) {
+    items.push([showDone ? 'Hide Completed' : 'Show Completed', () => { showDone = !showDone; refreshList(); }],
+               ['Clear Completed', () => op('clear_done', { list: d.id })]);
+  }
+  if (d.kind === 'wallet' && d.has_password) items.push(['Lock the Wallet', () => op('wallet_lock')]);
+  if (!d.builtin) {
+    items.push(['Rename', async () => {
+      const name = await askText('Rename List', d.name, 'Name');
+      if (name && name.trim()) op('list_rename', { id: d.id, name: name.trim() });
+    }], ['Delete List', async () => {
+      if (!confirm(`Delete “${d.name}” and everything in it?`)) return;
+      const j = await api('api/op', { op: 'list_delete', id: d.id }).catch((e) => { toast(e.message); return null; });
+      if (!j) return;
+      history.back();
+      if (j.undo) toast(j.undo, () => op('undo'));
+    }, 'danger']);
+  }
+  if (!items.length) { toast('Nothing to do here'); return; }
+  menu(items);
+}
+
+// ---------------------------------------------------------------- sheets: one to-do, loan or package
+
+function openSheet(title, build, done) {
+  const body = $('#sheet-body');
+  body.replaceChildren();
+  $('#sheet-title').textContent = title;
+  sheetDone = done || null;
+  $('#sheet-done').hidden = !done;
+  $('#sheet-cancel').textContent = done ? 'Cancel' : 'Close';
+  build(body);
+  $('#sheet').showModal();
+  body.scrollTop = 0;
+}
+
+function field(label, input) {
+  const l = el('label', 'field', label);
+  l.append(input);
+  return l;
+}
+
+function segment(options, value, onPick) {
+  return choice(el('div', 'seg'), options, value, onPick);
+}
+
+function grow(t) {
+  const fit = () => { t.style.height = 'auto'; t.style.height = (t.scrollHeight + 2) + 'px'; };
+  t.addEventListener('input', fit);
+  setTimeout(fit, 30);
+}
+
+async function imageUrl(name, small) {
+  const key = name + (small ? ':s' : '');
+  if (!blobs.has(key)) blobs.set(key, URL.createObjectURL(await apiBlob(`api/image?name=${encodeURIComponent(name)}${small ? '&small=1' : ''}`)));
+  return blobs.get(key);
+}
+
+async function viewImage(name, onRemove) {
+  try {
+    $('#viewer-img').src = await imageUrl(name, false);
+  } catch (e) { toast('That image can’t be shown'); return; }
+  $('#viewer-remove').hidden = !onRemove;
+  $('#viewer-remove').onclick = () => { $('#viewer').hidden = true; onRemove(); };
+  $('#viewer').hidden = false;
+}
+
+function findItem(id) {
+  for (const sec of (listData && listData.sections) || []) {
+    const it = sec.items.find((x) => x.id === id);
+    if (it) return it;
+  }
+  return null;
+}
+
+function openItem(it, kind) {
+  const d = listData && visible('listv') ? listData : null;
+  const wallet = kind === 'wallet';
+  const edit = { priority: it.priority || 0, income: !!it.income };
+  let title, notes, amount, moveTo;
+  openSheet(wallet ? 'Entry' : it.messages ? 'Chat' : 'To-do', (body) => {
+    title = el('textarea', 'title-input');
+    title.rows = 1; title.value = it.title; title.placeholder = 'Title';
+    grow(title);
+    body.append(title);
+    if (wallet) {
+      amount = el('input');
+      amount.type = 'text'; amount.inputMode = 'decimal'; amount.value = String(it.amount);
+      body.append(field('Amount', amount), segment([[false, 'Spent'], [true, 'Income']], edit.income, (v) => { edit.income = v; }));
+      if (it.day) body.append(el('div', 'facts', dayText(it.day)));
+    }
+    const facts = [it.course, it.what, it.due ? (overdue(it.due) ? 'Overdue, ' : 'Due ') + dayText(it.due) : '',
+                   it.unread ? `${it.unread} unread` : ''].filter(Boolean);
+    if (facts.length) body.append(el('div', 'facts', facts.join(', ')));
+    if (it.messages && it.messages.length) {
+      const thread = el('div', 'thread');
+      for (const m of it.messages) {
+        const b = el('div', 'm');
+        b.append(el('span', 'who', [m.from, m.time ? dayText(m.time) : ''].filter(Boolean).join(', ')));
+        if (m.quote) b.append(el('span', 'quote', m.quote));
+        b.append(m.text);
+        thread.append(b);
+      }
+      body.append(thread);
+    } else {
+      notes = el('textarea', 'notes-input');
+      notes.value = it.notes || ''; notes.placeholder = 'Notes';
+      grow(notes);
+      body.append(notes);
+    }
+    if (!wallet) {
+      body.append(el('div', 'field', 'Priority'),
+                  segment(PRIORITY.map((p, i) => [i, p]), edit.priority, (v) => { edit.priority = v; }));
+    }
+    const images = el('div', 'images');
+    const drawImages = (names) => {
+      images.replaceChildren();
+      for (const name of names) {
+        const img = el('img');
+        img.alt = '';
+        imageUrl(name, true).then((u) => { img.src = u; }).catch(() => {});
+        img.addEventListener('click', () => viewImage(name, async () => {
+          await op('image_remove', { id: it.id, name });
+          const now = findItem(it.id);
+          drawImages(now ? now.images : names.filter((n) => n !== name));
+        }));
+        images.append(img);
+      }
+      const add = button('add', undefined, () => {
+        const pick = $('#item-file');
+        pick.onchange = async () => {
+          for (const f of imageFiles(pick.files)) {
+            try {
+              const small = await shrinkImage(f);
+              URL.revokeObjectURL(small.url);
+              await op('image_add', { id: it.id, data: small.b64 });
+            } catch (e) { toast(e.message); }
+          }
+          pick.value = '';
+          const now = findItem(it.id);
+          if (now) drawImages(now.images);
+        };
+        pick.click();
+      });
+      add.append(icon('plus'));
+      add.setAttribute('aria-label', 'Add an image');
+      images.append(add);
+    };
+    drawImages(it.images || []);
+    body.append(el('div', 'field', 'Images'), images);
+    if (!wallet && !it.fetched && homeData) {
+      moveTo = el('select');
+      for (const l of homeData.lists) if (l.kind !== 'wallet') moveTo.append(new Option(l.name, l.id));
+      if (d) moveTo.value = d.id;
+      if (d && moveTo.value === d.id) body.append(field('List', moveTo)); else moveTo = null;
+    }
+    const stack = el('div', 'stack');
+    if (it.url) {
+      const a = el('a', 'btn', it.messages ? 'Open in Teams' : it.course ? 'Open in Canvas' : 'Open Its Page');
+      a.href = it.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      stack.append(a);
+    }
+    if (d && !wallet && !it.done) {
+      for (const agent of d.agents || []) {
+        stack.append(button('btn accent', `Send to ${AGENT_NAMES[agent] || agent}`, async () => {
+          await saveItem();
+          shut($('#sheet'));
+          toast('Starting it…');
+          const j = await op('send', { id: it.id, agent, cols: phoneCols() }, true);
+          if (j && j.session) {
+            openSession({ id: j.session, agent, name: d.name, folder: '', title: it.title, state: 'working', ours: true, control: true, chat: false });
+          }
+        }));
+      }
+    }
+    if (!wallet) stack.append(button('btn', it.done ? 'Mark as Not Done' : 'Mark as Done', () => { shut($('#sheet')); op('done', { id: it.id, done: !it.done }); }));
+    stack.append(button('btn danger', 'Delete', () => { shut($('#sheet')); op('delete', { id: it.id }); }));
+    body.append(stack);
+  }, async () => { await saveItem(); });
+
+  async function saveItem() {
+    const ch = { id: it.id };
+    if (title.value.trim() && title.value.trim() !== it.title) ch.title = title.value.trim();
+    if (notes && notes.value !== (it.notes || '')) ch.notes = notes.value;
+    if (!wallet && edit.priority !== (it.priority || 0)) ch.priority = edit.priority;
+    if (wallet) {
+      if (amount.value.trim() !== String(it.amount)) ch.amount = amount.value.trim();
+      if (edit.income !== !!it.income) ch.income = edit.income;
+    }
+    if (moveTo && d && moveTo.value !== d.id) ch.list = moveTo.value;
+    if (Object.keys(ch).length > 1) await op('update', ch);
+  }
+}
+
+function openLoan(x) {
+  let name, amount, get = x.get;
+  openSheet('Loan', (body) => {
+    name = el('input'); name.type = 'text'; name.value = x.name;
+    amount = el('input'); amount.type = 'text'; amount.inputMode = 'decimal'; amount.value = String(x.amount);
+    body.append(field('Who', name), field('Amount', amount),
+                segment([[false, 'To give'], [true, 'To get']], get, (v) => { get = v; }));
+    const stack = el('div', 'stack');
+    stack.append(button('btn accent', 'Paid Back', () => { shut($('#sheet')); op('loan_delete', { id: x.id, paid: true }); }),
+                 button('btn danger', 'Delete', () => { shut($('#sheet')); op('loan_delete', { id: x.id }); }));
+    body.append(stack);
+  }, async () => {
+    const ch = { id: x.id };
+    if (name.value.trim() && name.value.trim() !== x.name) ch.name = name.value.trim();
+    if (amount.value.trim() !== String(x.amount)) ch.amount = amount.value.trim();
+    if (get !== x.get) ch.get = get;
+    if (Object.keys(ch).length > 1) await op('loan_update', ch);
+  });
+}
+
+function openPackage(p) {
+  let name;
+  openSheet('Package', (body) => {
+    name = el('input'); name.type = 'text'; name.value = p.name; name.placeholder = 'What’s in it';
+    body.append(field('Name', name));
+    body.append(el('div', 'pkg-status ' + p.tone, p.status));
+    const facts = [p.store, p.carrier !== 'Other' ? p.carrier : '', p.number].filter(Boolean).join(', ');
+    if (facts) body.append(el('div', 'facts', facts));
+    if (p.detail) body.append(el('div', 'facts', p.detail));
+    if (p.events.length) {
+      const ev = el('div', 'events');
+      for (const e of p.events) {
+        const row = el('div', '', e.text);
+        row.append(el('small', '', [e.time, e.where].filter(Boolean).join(', ')));
+        ev.append(row);
+      }
+      body.append(ev);
+    }
+    const stack = el('div', 'stack');
+    if (p.url) {
+      const a = el('a', 'btn', 'See Where It Is');
+      a.href = p.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      stack.append(a);
+    }
+    if (p.live && !p.done) stack.append(button('btn', 'Check Now', () => { shut($('#sheet')); op('fetch', { kind: 'packages' }); }));
+    stack.append(button('btn', p.received ? 'Not Received Yet' : 'I Got It', () => { shut($('#sheet')); op('package_update', { id: p.id, received: !p.received }); }),
+                 button('btn danger', 'Stop Tracking', () => { shut($('#sheet')); op('package_delete', { id: p.id }); }));
+    body.append(stack);
+  }, async () => {
+    if (name.value.trim() !== p.name) await op('package_update', { id: p.id, name: name.value.trim() });
+  });
+}
+
+// ---------------------------------------------------------------- wiring
+
+function wireLists() {
+  $('#home-add').addEventListener('click', newList);
+  $('#home-menu').addEventListener('click', () => menu([['New List', newList], ['Refresh', refreshHome], ...notifyItem(), unlinkItem()]));
+  $('#search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 250); });
+  $('#add-form').addEventListener('submit', addToList);
+  $('#list-menu').addEventListener('click', listMenu);
+  $('#list-fetch').addEventListener('click', () => {
+    if (listData && listData.fetch && !listData.fetch.busy) op('fetch', { kind: listData.fetch.kind });
+  });
+  $('#sheet-cancel').addEventListener('click', () => shut($('#sheet')));
+  $('#sheet-done').addEventListener('click', async () => {
+    const done = sheetDone;
+    shut($('#sheet'));
+    if (done) await done();
+  });
+  $('#viewer-close').addEventListener('click', () => { $('#viewer').hidden = true; });
+}

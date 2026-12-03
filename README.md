@@ -65,7 +65,7 @@ cd ideas && ./install.sh
 - **Fast capture.** Type and press <kbd>Enter</kbd>. `!`, `!!` or `!!!` set the priority, and `#ListName` files the to-do in another list.
 - **Notes and images.** Paste screenshots with <kbd>Ctrl</kbd>+<kbd>V</kbd>, drag and drop images, or add them from a folder.
 - **Send to Claude Code, Codex or OpenRouter.** Link a list to a project folder, pick an agent in the header, and every to-do gets a button that sends it there. [More below](#send-to-claude-code).
-- **Remote Access: your agents on your phone.** Scan a QR code, like WhatsApp Web, and your phone can watch Claude Code and Codex work and type to them from anywhere: prompts, Enter, Esc, the arrow keys, answers to their questions. It can start a new agent in any of your projects too. [More below](#remote-access).
+- **Remote Access: Ideas and your agents on your phone.** Scan a QR code, like WhatsApp Web, and your phone has all your lists (to-dos, Shopping, the Wallet, Canvas, Teams, Reminders) and every Claude Code and Codex session as a chat, from anywhere: read along, answer, send images, switch model, start a new agent. [More below](#remote-access).
 - **Commit and push.** A list whose folder holds a git repository (the folder itself or any subfolder) shows a push button, highlighted when there is work to push. It commits with a generated message and pushes, even across several repositories in one folder.
 - **Shopping, with package tracking.** A built-in Shopping list holds what to buy and the packages on their way. **Fetch All** brings in your Walmart, AliExpress and Amazon orders that haven't arrived yet; or paste a tracking number and it's recognised (OnTrac, UPS, USPS, FedEx, DHL, Amazon). [More below](#shopping-and-packages).
 - **Wallet.** A built-in list of money in and out: type “Lunch 12.50” for spending or “Salary +2000” for income. It shows your total income, spending and balance above the entries.
@@ -112,7 +112,7 @@ Console, kitty, foot, WezTerm, Alacritty, Konsole or xterm.
 
 ## Remote Access
 
-Watch your coding agents and talk to them from your phone, wherever you are.
+Use Ideas, and talk to your coding agents, from your phone, wherever you are.
 
 1. Press the phone button at the top of the sidebar (or **Main Menu → Remote Access**) and press **Set Up**
    next to **Cloudflare**. That's the one click: if you aren't signed in to Cloudflare yet, your browser
@@ -121,9 +121,19 @@ Watch your coding agents and talk to them from your phone, wherever you are.
 2. Point your phone's camera at the QR code and open the link, on Wi-Fi or mobile data.
 3. Ideas asks whether to let that phone link: press **Allow**. That's it: the phone is linked from then on,
    wherever it is, like WhatsApp Web. Add the page to your Home Screen to open it like an app.
-4. Your phone lists the agents running on your computer. Tap one to see its screen as it changes, type a
-   prompt, or use the keys under it: **Esc**, **⏎**, **↑ ↓**, **1 2 3** for Claude's questions, **Tab**, **Ctrl C**.
-   **＋** starts Claude Code, Codex or OpenRouter in any list's project folder, with or without a prompt.
+4. The page on your phone is Ideas itself, with two tabs:
+   - **Lists**: every list, as on your computer. Add, edit, tick off and delete to-dos; attach photos; Shopping
+     with its packages; the Wallet with Spent, Income and Loans (it asks for the Wallet's password if you set
+     one); Canvas, Teams and Reminders, each with its Fetch button. A to-do in a list linked to a folder can be
+     sent to a coding agent from there. Changes show up in the app on your computer as you make them, and the
+     other way round.
+   - **Agents**: every Claude Code and Codex session on your computer, by the conversation's own title. Tap one
+     to read it as a chat and answer it. Paste or pick images to send along. **Model** and **Effort** above
+     the message box switch Claude's model and how hard it thinks; **Stop** interrupts it. When Claude asks
+     for your OK, the answers are buttons. The keyboard button brings up **Esc**, **Return**, the arrows and
+     **Ctrl C**, and for sessions in tmux you can switch to the terminal screen itself.
+     **+** starts Claude Code, Codex or OpenRouter in your home folder or any list's project folder, with or
+     without a prompt.
 
 **How your phone reaches this computer.** Through **your own** free Cloudflare Worker (the code is in
 `relay/`; Ideas never uses anyone else's). Your computer keeps one connection open to the Worker; the
@@ -135,13 +145,16 @@ between your phone and your computer, so it can see it, as it can for any site b
 says to, pick your free workers.dev subdomain once in the Cloudflare dashboard (Workers & Pages) and press
 it again. **Set Up Again** redeploys the Worker, for example after an update.
 
-**How it reaches the agents.** With Remote Access on, the agents Ideas opens run inside
-[tmux](https://github.com/tmux/tmux), on a tmux server of their own (`tmux -L ideas`, so your own tmux is
-untouched): the terminal window looks the same, and the phone can read the screen and type into it. Closing
-the window leaves the agent working; `tmux -L ideas attach` brings it back. Agents you start yourself inside
-your own tmux show up on the phone too. Agents running in a plain terminal are listed but can't be read
-or typed into: no program can do that to another terminal. To scroll in a window, use the mouse wheel; hold
-<kbd>Shift</kbd> to select text.
+**How it reaches the agents.** Claude Code writes each conversation to a file as it goes, and that's what the
+phone shows as a chat. What you type on the phone is typed into the session where it already runs, in the
+same terminal window, with nothing closed or restarted: Ideas borrows the window's end of the terminal from
+the terminal app (Linux lets a program do that to another program of yours unless ptrace is restricted, as
+on Ubuntu by default; there the phone offers to continue the session in a new window instead). Agents Ideas
+opens itself run inside [tmux](https://github.com/tmux/tmux), on a tmux server of their own (`tmux -L ideas`,
+so your own tmux is untouched), where the phone can also show the terminal screen as it is. Closing such a
+window leaves the agent working; `tmux -L ideas attach` brings it back. To scroll in one, use the mouse
+wheel; hold <kbd>Shift</kbd> to select text. Images you send from the phone are kept for a week in
+`~/.local/share/ideas/remote/uploads`.
 
 **Security.** Remote Access can type into your terminals, so it's locked down:
 
@@ -161,10 +174,11 @@ or typed into: no program can do that to another terminal. To scroll in a window
   computer know (made by Ideas, kept in `~/.local/share/ideas/remote/relay.json`, readable by you alone).
 - The page itself allows no scripts or connections to anywhere but your computer (a strict Content
   Security Policy) and can't be framed by another site.
-- A phone can only reach the agents' terminals: start an agent in a folder you linked to a list, type
-  into agents Ideas started or that run in your own tmux, and end the ones Ideas started.
+- A linked phone can read and change your lists (the Wallet only with its password, if it has one), start
+  an agent in your home folder or a folder you linked to a list, type into the coding agents running on
+  your computer, and end the ones Ideas started.
 
-Keep in mind that a linked phone can type anything into those terminals, the same as you at your keyboard,
+Keep in mind that a linked phone can type anything into those agents, the same as you at your keyboard,
 so treat it like your keyboard: lock it, and unlink it if you lose it.
 
 It keeps running when Ideas is closed (as the systemd user unit `ideas-remote`), until you turn it off.
@@ -336,7 +350,7 @@ Your lists are kept in `~/.local/share/ideas` unless you delete that folder.
 
 Bug reports and pull requests are welcome. Ideas is plain Python with no build step:
 `ideas_core.py` holds the data model (no GTK), `ideas.py` the interface, `ideas_agents.py` finding and starting the coding agents,
-`ideas_remote.py` Remote Access (with the phone's page in `remote_web/` and the QR code from `ideas_qr.py`), `ideas_git.py` the
+`ideas_remote.py` Remote Access (`ideas_web.py` the lists for the phone, `ideas_chat.py` Claude Code conversations as a chat; the phone's page in `remote_web/` and the QR code from `ideas_qr.py`), `ideas_git.py` the
 commit-and-push feature, `ideas_canvas.py` the Canvas reader, `ideas_teams.py` the Teams reader, `ideas_presence.py` Keep Me Available, `ideas_icloud.py` the iCloud Reminders reader, `ideas_track.py` carrier detection and package tracking
 (`python3 ideas_track.py <number>` shows what Ideas sees for a package). Run `./ideas` from a clone to try your changes.
 

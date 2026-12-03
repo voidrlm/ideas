@@ -295,7 +295,9 @@ def short_path(path):
 class Store:
     """Lists, to-dos and settings in one JSON file, saved after every change."""
 
-    def __init__(self, path):
+    def __init__(self, path, cleanup=True):
+        """cleanup=False: don't delete image files no to-do uses (for a second program reading the same
+        file, like Remote Access: the app may have images staged that aren't in a to-do yet)."""
         self.path = path
         self.lists = []
         self.items = []
@@ -303,12 +305,34 @@ class Store:
         self.loans = []
         self.settings = dict(DEFAULT_SETTINGS)
         self._listeners = []
-        self.load()
+        self._stamp = None
+        self.load(cleanup=cleanup)
 
     # -- persistence
 
-    def load(self):
+    def _file_stamp(self):
+        try:
+            st = os.stat(self.path)
+            return st.st_mtime_ns, st.st_size, st.st_ino
+        except OSError:
+            return None
+
+    def stale(self):
+        """True if the file isn't the one this Store last read or wrote: another program changed it."""
+        return self._file_stamp() != self._stamp
+
+    def reload(self):
+        """Take in what another program wrote (Ideas and Remote Access share the file).  True if it did."""
+        if not self.stale():
+            return False
+        self.load(cleanup=False)
+        for cb in list(self._listeners):
+            cb()
+        return True
+
+    def load(self, cleanup=True):
         data = {}
+        self._stamp = self._file_stamp()
         try:
             with open(self.path, encoding="utf-8") as f:
                 data = json.load(f)
@@ -356,7 +380,8 @@ class Store:
                 self.save()
             except OSError:
                 pass
-        self._cleanup_images()
+        if cleanup:
+            self._cleanup_images()
 
     def save(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -370,6 +395,7 @@ class Store:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, self.path)
+        self._stamp = self._file_stamp()
 
     def connect(self, callback):
         self._listeners.append(callback)

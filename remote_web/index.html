@@ -2,13 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<meta name="theme-color" content="#1e1e1e">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Ideas Remote">
-<title>Ideas Remote</title>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Ideas">
+<title>Ideas</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
@@ -16,75 +18,187 @@
 </head>
 <body>
 
+<!-- The icons, drawn once and used by name -->
+<svg class="sprite" aria-hidden="true">
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path stroke-width="2.8" d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M18 3v4h-4"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
+  <symbol id="i-lists" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path stroke-width="2.8" d="M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3.5"/><path d="M7.5 10l3 2.5-3 2.5M13 15h3.5"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M5.5 5h13A2.5 2.5 0 0 1 21 7.5v7a2.5 2.5 0 0 1-2.5 2.5H12l-4.5 3.5V17h-2A2.5 2.5 0 0 1 3 14.5v-7A2.5 2.5 0 0 1 5.5 5z"/></symbol>
+  <symbol id="i-cart" viewBox="0 0 24 24"><path d="M3 4h2.5l2.2 10.5H18L20 7H6.7"/><path stroke-width="2.8" d="M9.5 19h.01M17 19h.01"/></symbol>
+  <symbol id="i-wallet" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10.5h18M7 15h3"/></symbol>
+  <symbol id="i-cap" viewBox="0 0 24 24"><path d="M2.5 9.5L12 5l9.5 4.5L12 14z"/><path d="M6.5 11.8V16c1.500 1.400 3.400 2 5.500 2s4-.6 5.500-2v-4.200"/></symbol>
+  <symbol id="i-done" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5.5 12.5l4.200 4.200L18.5 7.5"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="3"/><circle cx="9" cy="10" r="1.4"/><path d="M5 17l4.5-4.5 3 3 2.5-2.5 4 4"/></symbol>
+  <symbol id="i-keys" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="3"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7.5 14h9"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path stroke-width="2.4" d="M12 19V5.5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.600l2 2.200h7.400A2.5 2.5 0 0 1 21 9.700v7.800a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24"><path d="M3.5 8L12 3.5 20.5 8v8L12 20.5 3.5 16zM3.5 8L12 12.5 20.5 8M12 12.5v8"/></symbol>
+</svg>
+
 <!-- Not linked yet: how to link, waiting for you to allow it -->
 <section id="pair" class="view center" hidden>
   <img src="icon.svg" alt="" class="logo">
-  <h1 id="pair-title">Ideas Remote</h1>
+  <h1 id="pair-title">Ideas</h1>
   <p id="pair-text">On your computer, open <b>Ideas → Remote Access</b> and scan the code with your phone's camera.</p>
   <div id="pair-spin" class="spinner" hidden></div>
 </section>
 
-<!-- The agents on the computer -->
-<section id="list" class="view" hidden>
+<!-- Your lists -->
+<section id="home" class="view root" hidden>
   <header class="bar">
-    <div class="titles">
-      <h1>Agents</h1>
-      <div id="host" class="sub"></div>
-    </div>
-    <button id="new-btn" class="icon-btn accent" aria-label="Start an agent" title="Start an agent">＋</button>
-    <button id="menu-btn" class="icon-btn" aria-label="Menu" title="Menu">⋯</button>
+    <div class="titles"><h1 class="fade-title">Ideas</h1></div>
+    <button id="home-add" class="icon-btn" aria-label="New list"><svg class="ic"><use href="#i-plus"/></svg></button>
+    <button id="home-menu" class="icon-btn" aria-label="Menu"><svg class="ic"><use href="#i-more"/></svg></button>
   </header>
-  <div id="offline" class="banner" hidden></div>
-  <main id="sessions" class="cards"></main>
-  <div id="empty" class="empty" hidden>
-    <p><b>No agents running.</b></p>
-    <p>Press ＋ to start Claude Code or Codex in one of your projects, or send a to-do from Ideas.</p>
-  </div>
+  <main class="scroll">
+    <div class="hero">
+      <h1>Ideas</h1>
+      <p id="home-host" class="sub"></p>
+    </div>
+    <label class="search"><svg class="ic"><use href="#i-search"/></svg><input id="search" type="search" placeholder="Search" autocomplete="off" enterkeyhint="search"></label>
+    <div id="home-offline" class="banner" hidden></div>
+    <div id="tiles" class="tiles"></div>
+    <div id="lists" class="group"></div>
+    <div id="results" hidden></div>
+  </main>
 </section>
 
-<!-- One agent's screen -->
-<section id="term" class="view" hidden>
+<!-- The agents on the computer -->
+<section id="agents" class="view root" hidden>
   <header class="bar">
-    <button id="back-btn" class="icon-btn" aria-label="Back" title="Back">‹</button>
-    <div class="titles">
-      <h1 id="term-title"></h1>
-      <div class="sub"><span id="term-state" class="pill"></span> <span id="term-folder"></span></div>
-    </div>
-    <button id="fit-btn" class="icon-btn small" aria-label="Text size" title="Fit to screen / wrap lines">Aa</button>
-    <button id="term-menu-btn" class="icon-btn" aria-label="Menu" title="Menu">⋯</button>
+    <div class="titles"><h1 class="fade-title">Agents</h1></div>
+    <button id="new-btn" class="icon-btn" aria-label="Start an agent"><svg class="ic"><use href="#i-plus"/></svg></button>
+    <button id="menu-btn" class="icon-btn" aria-label="Menu"><svg class="ic"><use href="#i-more"/></svg></button>
   </header>
-  <div id="term-offline" class="banner" hidden></div>
-  <div id="screen-wrap"><pre id="screen" class="screen"></pre></div>
-  <button id="jump" class="jump" hidden aria-label="Scroll to the end">↓</button>
+  <main class="scroll">
+    <div class="hero">
+      <h1>Agents</h1>
+      <p id="host" class="sub"></p>
+    </div>
+    <div id="offline" class="banner" hidden></div>
+    <div id="sessions" class="cards"></div>
+    <div id="empty" class="empty" hidden>
+      <p><b>No agents running</b></p>
+      <p>Press + to start Claude Code or Codex in one of your projects, or send a to-do from a list.</p>
+    </div>
+  </main>
+</section>
+
+<!-- The two tabs -->
+<nav id="tabbar" class="tabbar" hidden>
+  <span class="tab-glow"></span>
+  <button class="tab" data-tab="home"><svg class="ic"><use href="#i-lists"/></svg><span>Lists</span></button>
+  <button class="tab" data-tab="agents"><svg class="ic"><use href="#i-terminal"/></svg><span>Agents</span><i class="tab-badge" hidden></i></button>
+</nav>
+
+<!-- One list -->
+<section id="listv" class="view" hidden>
+  <header class="bar">
+    <button class="icon-btn back" aria-label="Back"><svg class="ic"><use href="#i-back"/></svg></button>
+    <div class="titles"><h1 id="list-title" class="fade-title"></h1></div>
+    <button id="list-fetch" class="icon-btn" hidden aria-label="Fetch"><svg class="ic"><use href="#i-refresh"/></svg></button>
+    <button id="list-menu" class="icon-btn" aria-label="Menu"><svg class="ic"><use href="#i-more"/></svg></button>
+  </header>
+  <div id="list-offline" class="banner" hidden></div>
+  <main id="list-scroll" class="scroll">
+    <div class="hero">
+      <h1 id="list-big"></h1>
+      <p id="list-sub" class="sub"></p>
+    </div>
+    <div id="list-body"></div>
+  </main>
+  <footer id="list-composer" class="composer">
+    <div id="add-kind" class="seg small" hidden></div>
+    <form id="add-form" class="send">
+      <input id="add-text" type="text" placeholder="New to-do" autocomplete="off" autocapitalize="sentences" enterkeyhint="done">
+      <button type="submit" class="send-btn" aria-label="Add"><svg class="ic"><use href="#i-plus"/></svg></button>
+    </form>
+  </footer>
+</section>
+
+<!-- One agent: its conversation, or its screen -->
+<section id="chat" class="view" hidden>
+  <header class="bar">
+    <button class="icon-btn back" aria-label="Back"><svg class="ic"><use href="#i-back"/></svg></button>
+    <div class="titles">
+      <h1 id="chat-title"></h1>
+      <div class="sub"><span id="chat-state" class="state"></span><span id="chat-folder"></span></div>
+    </div>
+    <button id="mode-btn" class="icon-btn" hidden aria-label="Chat or terminal"><svg class="ic"><use id="mode-icon" href="#i-terminal"/></svg></button>
+    <button id="chat-menu" class="icon-btn" aria-label="Menu"><svg class="ic"><use href="#i-more"/></svg></button>
+  </header>
+  <div id="chat-offline" class="banner" hidden></div>
+  <main id="chat-scroll" class="scroll chat-scroll">
+    <button id="earlier" class="link-btn center" hidden>Show earlier messages</button>
+    <div id="bubbles" class="bubbles"></div>
+    <div id="typing" class="typing" hidden><i></i><i></i><i></i></div>
+  </main>
+  <main id="screen-wrap" class="scroll screen-wrap" hidden><pre id="screen" class="screen"></pre></main>
+  <button id="jump" class="jump" hidden aria-label="Scroll to the end"><svg class="ic"><use href="#i-down"/></svg></button>
   <footer class="composer">
-    <div id="keys" class="keys">
+    <div id="ask" class="ask" hidden></div>
+    <div id="keys" class="keys" hidden>
       <button data-key="esc">Esc</button>
-      <button data-key="enter">⏎</button>
+      <button data-key="enter">Return</button>
       <button data-key="up">↑</button>
       <button data-key="down">↓</button>
-      <button data-key="1">1</button>
-      <button data-key="2">2</button>
-      <button data-key="3">3</button>
-      <button data-key="tab">Tab</button>
-      <button data-key="shift-tab">⇧Tab</button>
       <button data-key="left">←</button>
       <button data-key="right">→</button>
+      <button data-key="shift-tab">Mode</button>
       <button data-key="y">y</button>
       <button data-key="n">n</button>
       <button data-key="backspace">⌫</button>
       <button data-key="ctrl-c" class="danger">Ctrl C</button>
     </div>
+    <div id="quick" class="quick" hidden>
+      <button type="button" id="model-btn" class="pick"><span class="pick-label">Model</span><b id="model-now"></b><svg class="ic"><use href="#i-down"/></svg></button>
+      <button type="button" id="effort-btn" class="pick"><span class="pick-label">Effort</span><b id="effort-now"></b><svg class="ic"><use href="#i-down"/></svg></button>
+      <button type="button" id="stop-btn" class="pick stop" hidden>Stop</button>
+    </div>
+    <div id="attached" class="attached" hidden></div>
     <form id="send-form" class="send">
-      <textarea id="prompt" rows="1" placeholder="Message the agent…" autocomplete="off" autocapitalize="sentences" enterkeyhint="send"></textarea>
-      <button id="send-btn" type="submit" class="send-btn" aria-label="Send">➤</button>
+      <button type="button" id="attach-btn" class="round-btn" aria-label="Attach an image"><svg class="ic"><use href="#i-image"/></svg></button>
+      <button type="button" id="keys-btn" class="round-btn" aria-label="Keys"><svg class="ic"><use href="#i-keys"/></svg></button>
+      <textarea id="prompt" rows="1" placeholder="Message" autocomplete="off" autocapitalize="sentences"></textarea>
+      <button id="send-btn" type="submit" class="send-btn" aria-label="Send"><svg class="ic"><use href="#i-send"/></svg></button>
     </form>
+    <input id="attach-file" type="file" accept="image/*" multiple hidden>
   </footer>
 </section>
 
+<!-- A to-do, a Wallet entry, a loan or a package -->
+<dialog id="sheet" class="sheet tall">
+  <div class="grabber"></div>
+  <div class="sheet-bar">
+    <button type="button" id="sheet-cancel" class="link-btn">Cancel</button>
+    <b id="sheet-title"></b>
+    <button type="button" id="sheet-done" class="link-btn strong">Done</button>
+  </div>
+  <div id="sheet-body" class="sheet-body"></div>
+  <input id="item-file" type="file" accept="image/*" multiple hidden>
+  <!-- An attached image, large (inside the sheet, so it shows above it) -->
+  <div id="viewer" class="viewer" hidden>
+    <img id="viewer-img" alt="">
+    <div class="viewer-bar">
+      <button type="button" id="viewer-remove" class="btn danger">Remove</button>
+      <button type="button" id="viewer-close" class="btn">Close</button>
+    </div>
+  </div>
+</dialog>
+
 <!-- Start an agent -->
 <dialog id="new-dialog" class="sheet">
+  <div class="grabber"></div>
   <form id="new-form" method="dialog">
-    <h2>Start an Agent</h2>
+    <h2>Start an agent</h2>
     <label>Project
       <select id="new-project" required></select>
     </label>
@@ -104,11 +218,26 @@
 
 <!-- Menus -->
 <dialog id="menu" class="sheet menu">
+  <div class="grabber"></div>
   <div id="menu-items"></div>
   <button type="button" class="btn" id="menu-close">Cancel</button>
 </dialog>
 
-<div id="toast" class="toast" hidden></div>
-<script src="app.js"></script>
+<!-- A question with a typed answer -->
+<dialog id="ask-dialog" class="sheet">
+  <div class="grabber"></div>
+  <form id="ask-form" method="dialog">
+    <h2 id="ask-title"></h2>
+    <input id="ask-input" type="text" autocomplete="off">
+    <div class="row">
+      <button type="button" id="ask-cancel" class="btn">Cancel</button>
+      <button type="submit" id="ask-ok" class="btn accent">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" hidden><span id="toast-text"></span><button id="toast-undo" class="link-btn" hidden>Undo</button></div>
+<script src="app.js" defer></script>
+<script src="lists.js" defer></script>
 </body>
 </html>

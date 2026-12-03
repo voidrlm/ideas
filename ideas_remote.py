@@ -58,6 +58,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # run with -I: find ideas_agents
 import ideas_agents as agents_mod  # noqa: E402  (standard library only)
+import ideas_chat as chat  # noqa: E402
+import ideas_web as web  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, "remote_web")
@@ -571,10 +573,12 @@ def list_sessions():
             folder = _cwd(hit[0]) if hit else p["path"]
             found.append({"id": f"{sock}:{p['pane']}", "agent": _label(agent, p["session"]), "session": p["session"],
                           "name": os.path.basename(folder.rstrip(os.sep)) or folder or p["session"],
+                          "pid": hit[0] if hit and hit[1] == "claude" else 0, "direct": False,
                           "folder": folder, "control": True, "ours": ours, "ended": not hit or p["dead"],
                           "created": p["created"], "activity": p["activity"], "attached": p["attached"],
                           "cols": p["cols"], "rows": p["rows"]})
-    # Agents in plain terminals: listed so you know they're there, but out of reach.
+    # Agents in ordinary terminal windows.  Claude Code can be read (its conversation file) and typed into
+    # right where it is ("direct"); where Linux won't allow that it can move to tmux ("resumable").
     for pid, (ppid, argv) in procs.items():
         agent = agent_of(argv)
         if not agent or pid in covered:
@@ -588,19 +592,55 @@ def list_sessions():
         if inside:
             continue
         folder = _cwd(pid)
+        known = agent == "claude" and bool(claude_conversation(pid))
         found.append({"id": f"pid:{pid}", "agent": agent, "session": "", "control": False, "ours": False,
                       "name": os.path.basename(folder.rstrip(os.sep)) or folder, "folder": folder, "ended": False,
                       "created": 0, "activity": 0, "attached": True, "cols": 0, "rows": 0,
-                      "resumable": agent == "claude" and bool(claude_conversation(pid))})
-    found.sort(key=lambda s: (not s["control"], s["ended"], -(s["created"] or 0)))
+                      "pid": pid if agent == "claude" else 0, "direct": known and chat.can_type(pid),
+                      "resumable": known})
+    found.sort(key=lambda s: (not (s["control"] or s["direct"]), s["ended"], -(s["created"] or 0)))
     return found
 
 
-def find_session(session_id):
+def find_session(session_id, screen=True):
+    """The session, if the phone can reach it.  screen=False: one typed into in its own window will do."""
     s = next((s for s in list_sessions() if s["id"] == session_id), None)
-    if not s or not s["control"]:
+    if not s or not (s["control"] or (s["direct"] and not screen)):
         raise Problem("That session isn't running any more")
     return s
+
+
+def describe(s):
+    """A session for the phone's list: what it's called, what was last said, what it's doing."""
+    out = _public(s)
+    out.update(state="outside", last="", title="", chat=False)
+    t = info = None
+    if s["pid"] and not s["ended"]:
+        t, info = chat.transcript(s["pid"])
+    if t is not None:
+        out.update(title=t.title, last=t.last, chat=True, state=chat.state(info, t))
+    if s["control"]:
+        scr = read_screen(s["id"], history=0, s=s)
+        out["state"] = scr["state"]             # what's on the screen says it best
+        out["last"] = out["last"] or _last_line(scr["text"])
+    elif not s["direct"]:
+        out["state"] = "outside"
+    return out
+
+
+def read_chat(session_id, since=0, before=0):
+    """The conversation of a Claude Code session, as messages (see ideas_chat.Transcript.page)."""
+    s = find_session(session_id, screen=False)
+    t, info = chat.transcript(s["pid"]) if s["pid"] else (None, {})
+    d = describe(s)
+    if t is None:               # not Claude Code, or it hasn't said which conversation it is yet
+        return {"nochat": True, "session": d, "state": d["state"], "title": ""}
+    res = t.page(since, before)
+    waiting = t.waiting_on() if d["state"] == "asking" else None
+    res.update(session=d, state=d["state"], title=d["title"],
+               waiting={"verb": waiting.get("verb", ""), "text": waiting["text"],
+                        "options": waiting.get("options") or []} if waiting else None)
+    return res
 
 
 WORKING = re.compile(r"esc to interrupt|esc to cancel|ctrl\+c to interrupt", re.I)
@@ -650,7 +690,7 @@ def _last_line(text):
 
 def _public(s):
     return {k: s.get(k) for k in ("id", "agent", "name", "folder", "control", "ours", "ended", "created", "attached",
-                                  "resumable")}
+                                  "resumable", "direct")}
 
 
 KEYS = {"enter": "Enter", "esc": "Escape", "up": "Up", "down": "Down", "left": "Left", "right": "Right",
@@ -659,9 +699,36 @@ KEYS = {"enter": "Enter", "esc": "Escape", "up": "Up", "down": "Down", "left": "
         **{str(i): str(i) for i in range(1, 10)}}
 
 
-def send_text(session_id, text, enter=True):
-    find_session(session_id)
+UPLOADS = os.path.join(REMOTE_DIR, "uploads")       # images sent from the phone, for the agent to open
+
+
+def save_upload(data_b64):
+    """Keep an image the phone sent; returns the name it's sent along with a message by."""
+    try:
+        data = base64.b64decode(data_b64 or "", validate=True)
+    except ValueError as e:
+        raise Problem("That image didn't arrive whole") from e
+    if not data or data[:3] != b"\xff\xd8\xff":
+        raise Problem("That isn't an image this can send")
+    return os.path.basename(chat.save_upload(UPLOADS, data))
+
+
+def send_text(session_id, text, enter=True, images=()):
+    s = find_session(session_id, screen=False)
+    paths = [os.path.join(UPLOADS, n) for n in images if re.fullmatch(r"phone-[0-9a-f-]+\.jpg", n or "")]
+    paths = [p for p in paths if os.path.exists(p)]
+    if not s["control"]:                    # in its own terminal window: typed there
+        try:
+            chat.type_text(s["pid"], text, enter, pasted=paths)
+        except OSError as e:
+            raise Problem(str(e)) from e
+        return
     sock, pane = session_id.split(":", 1)
+    for path in paths:                      # pasted like a file dropped on the terminal: the agent attaches it
+        buf = "ideas-" + secrets.token_hex(4)
+        _tmux(sock, ["load-buffer", "-b", buf, "-"], stdin=path + " ")
+        _tmux(sock, ["paste-buffer", "-p", "-d", "-b", buf, "-t", pane])
+        time.sleep(0.3)
     text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
     if "\n" in text.strip("\n"):            # several lines: paste them, so a newline doesn't send early
         buf = "ideas-" + secrets.token_hex(4)
@@ -678,7 +745,13 @@ def send_text(session_id, text, enter=True):
 def send_key(session_id, key):
     if key not in KEYS:
         raise Problem("Unknown key")
-    find_session(session_id)
+    s = find_session(session_id, screen=False)
+    if not s["control"]:
+        try:
+            chat.type_key(s["pid"], key)
+        except OSError as e:
+            raise Problem(str(e)) from e
+        return
     sock, pane = session_id.split(":", 1)
     _tmux(sock, ["send-keys", "-t", pane, KEYS[key]])
 
@@ -692,14 +765,18 @@ def end_session(session_id):
 
 # --------------------------------------------------------------------------- projects and agents
 
+HOME_PROJECT = "home"        # the id of "your home folder" among the places an agent can start in
+
+
 def projects(data_file):
-    """The lists linked to a folder that exists: where a new session can start."""
+    """Where a new session can start: your home folder, and the lists linked to a folder that exists."""
+    home = os.path.expanduser("~")
+    out, seen = [{"id": HOME_PROJECT, "name": "Home folder", "folder": home}], {home}
     try:
         with open(data_file, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
-        return []
-    out, seen = [], set()
+        return out
     for lst in data.get("lists") or ():
         folder = lst.get("folder")
         if folder and folder not in seen and os.path.isdir(folder):
@@ -723,15 +800,23 @@ def start_session(data_file, project_id, agent, prompt, cols=None):
     proj = next((p for p in projects(data_file) if p["id"] == project_id), None)
     if not proj:
         raise Problem("That project isn't linked to a folder any more")
+    return start_in_folder(agent, proj["folder"], prompt, cols=cols)
+
+
+def start_in_folder(agent, folder, prompt, extra_dirs=(), images=(), marker=None, cols=None):
+    """Start `agent` in Ideas' tmux in `folder`, on `prompt` if there is one.  Returns the session's id.
+    marker: see ideas_agents.agent_argv (how Ideas learns that a to-do it sent is done)."""
     program = launchers().get(agent)
     if not program:
         raise Problem(f"{agents_mod.LAUNCHERS.get(agent, {}).get('name', agent)} isn't installed on this computer")
     prompt = (prompt or "").strip() or None
-    argv = agents_mod.agent_argv(agent, program, prompt)
+    argv = agents_mod.agent_argv(agent, program, prompt, extra_dirs, images, marker)
     cols = max(40, min(int(cols or 100), 220))
     mode = "openrouter" if agent == "openrouter" else "-"
+    proj = {"folder": folder}
     cmd = tmux_new_session(agent, proj["folder"], detached=True, size=(cols, 50))
-    cmd += ["bash", "-lc", agents_mod.TERMINAL_SCRIPT, f"ideas-{agent}", proj["folder"], "", mode, *argv]
+    cmd += ["bash", "-lc", agents_mod.TERMINAL_SCRIPT, f"ideas-{agent}", proj["folder"],
+            marker + ".exit" if marker else "", mode, *argv]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=15, cwd=proj["folder"])
     if r.returncode:
         raise Problem((r.stderr.strip().splitlines() or ["tmux couldn't start it"])[-1])
@@ -923,11 +1008,12 @@ class Devices:
 
 
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/lists.js": ("lists.js", "text/javascript; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8"),
           "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
           "/icon.svg": (os.path.join(HERE, "io.github.voidrlm.Ideas.svg"), "image/svg+xml")}
 SECURITY_HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; "
                                "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
     "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
@@ -936,6 +1022,8 @@ SECURITY_HEADERS = {
 
 
 def make_handler(data_file, devs):
+    app = web.App(data_file, start_agent=start_in_folder, agents=launchers)
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "Ideas"
         sys_version = ""
@@ -1029,14 +1117,8 @@ def make_handler(data_file, devs):
                 elif url.path == "/api/sessions":
                     found = []
                     for s in list_sessions():
-                        state, last = "outside", ""
-                        if s["control"]:
-                            try:
-                                scr = read_screen(s["id"], history=0, s=s)
-                                state, last = scr["state"], _last_line(scr["text"])
-                            except Problem:
-                                continue
-                        found.append(_public(s) | {"state": state, "last": last})
+                        with contextlib.suppress(Problem):
+                            found.append(describe(s))
                     self._send(200, {"sessions": found,
                                      "projects": [{"id": p["id"], "name": p["name"]} for p in projects(data_file)],
                                      "agents": [{"id": k, "name": agents_mod.LAUNCHERS[k]["name"]}
@@ -1048,10 +1130,21 @@ def make_handler(data_file, devs):
                     if q.get("since") == res["hash"]:
                         res = {"same": True, "hash": res["hash"], "state": res["state"], "session": res["session"]}
                     self._send(200, res)
+                elif url.path == "/api/chat":
+                    self._send(200, read_chat(q.get("id", ""), int(q.get("since") or 0), int(q.get("before") or 0)))
+                elif url.path == "/api/app":            # Ideas itself: the lists…
+                    self._send(200, app.overview(dev["id"]))
+                elif url.path == "/api/list":           # …what's in one (or what a search finds)…
+                    self._send(200, app.list_view(dev["id"], q.get("id", ""), q.get("done") == "1", q.get("q", "")))
+                elif url.path == "/api/image":          # …and an attached image
+                    data, ctype = app.image(dev["id"], q.get("name", ""), q.get("small") == "1")
+                    self._send(200, data, ctype, cache="private, max-age=86400")
                 else:
                     self._error(404, "Not found")
-            except Problem as e:
+            except (Problem, web.Problem) as e:
                 self._error(409, str(e))
+            except (OSError, ValueError, KeyError) as e:
+                self._error(500, f"Something went wrong: {e}"[:200])
 
         def do_POST(self):
             path = urllib.parse.urlsplit(self.path).path
@@ -1088,9 +1181,20 @@ def make_handler(data_file, devs):
                 if path == "/api/send":
                     sid = str(body.get("id"))
                     text = str(body.get("text") or "")
-                    send_text(sid, text, bool(body.get("enter", True)))
-                    audit(dev, self.ip, "typed", f"{sid}: {text}" + (" ⏎" if body.get("enter", True) else ""))
+                    images = [str(n) for n in body.get("images") or ()][:6]
+                    send_text(sid, text, bool(body.get("enter", True)), images)
+                    audit(dev, self.ip, "typed", f"{sid}: {text}" + (" ⏎" if body.get("enter", True) else "")
+                          + (f" (+{len(images)} image{'s' if len(images) > 1 else ''})" if images else ""))
                     self._send(200, {"ok": True})
+                elif path == "/api/attach":         # an image to send along with the next message
+                    find_session(str(body.get("id")), screen=False)
+                    self._send(200, {"ok": True, "name": save_upload(str(body.get("data") or ""))})
+                elif path == "/api/op":             # a change to the lists (ideas_web)
+                    name = str(body.get("op") or "")
+                    res = app.op(dev["id"], name, body)
+                    if name == "send":
+                        audit(dev, self.ip, "sent a to-do to an agent", f"{body.get('agent')}: {body.get('id')}")
+                    self._send(200, res)
                 elif path == "/api/key":
                     send_key(str(body.get("id")), str(body.get("key")))
                     audit(dev, self.ip, "pressed", f"{body.get('id')}: {body.get('key')}")
@@ -1114,9 +1218,9 @@ def make_handler(data_file, devs):
                     self._send(200, {"ok": True})
                 else:
                     self._error(404, "Not found")
-            except Problem as e:
+            except (Problem, web.Problem) as e:
                 self._error(409, str(e))
-            except (OSError, subprocess.SubprocessError, ValueError) as e:
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as e:
                 self._error(500, f"Something went wrong: {e}"[:200])
 
     return Handler
