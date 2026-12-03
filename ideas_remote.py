@@ -728,6 +728,90 @@ KEYS = {"enter": "Enter", "esc": "Escape", "up": "Up", "down": "Down", "left": "
 
 
 UPLOADS = os.path.join(REMOTE_DIR, "uploads")       # images sent from the phone, for the agent to open
+
+
+class AgentGroups:
+    """The groups you sort your agents into on the phone ("Work", "Side projects"…), kept on this
+    computer so every linked phone shows the same: agent-groups.json holds
+    {"groups": [{"id", "name"}], "of": {an agent's id: its group's id}}.
+
+    An agent's id lasts as long as it runs.  One that has been gone for a while is forgotten, so whatever
+    is given the same id later doesn't turn up in its group."""
+
+    GONE_FOR = 180          # seconds an agent must have been missing before it's forgotten
+    MOST = 40               # groups
+
+    def __init__(self, folder=None):
+        self.path = os.path.join(folder or REMOTE_DIR, "agent-groups.json")
+        self.lock = threading.Lock()
+        self.missing = {}       # agent id -> when it was first not listed
+
+    def _read(self):
+        d = _read_json(self.path)
+        groups = [{"id": str(g["id"]), "name": str(g.get("name") or "")[:60]} for g in d.get("groups") or ()
+                  if isinstance(g, dict) and g.get("id")]
+        ids = {g["id"] for g in groups}
+        of = {str(k): v for k, v in (d.get("of") or {}).items() if v in ids} if isinstance(d.get("of"), dict) else {}
+        return groups, of
+
+    def _write(self, groups, of):
+        _write_json(self.path, {"groups": groups, "of": of})
+
+    def view(self, sessions):
+        """(the groups, {agent id: group id}) for the agents listed now; forgets those long gone."""
+        with self.lock:
+            groups, of = self._read()
+            here, now = {s["id"] for s in sessions}, time.time()
+            for sid in list(self.missing):
+                if sid in here or sid not in of:
+                    del self.missing[sid]
+            gone = [sid for sid in of if sid not in here and now - self.missing.setdefault(sid, now) > self.GONE_FOR]
+            if gone:
+                for sid in gone:
+                    del of[sid]
+                    self.missing.pop(sid, None)
+                with contextlib.suppress(OSError):
+                    self._write(groups, of)
+            return groups, of
+
+    def change(self, body):
+        """One change from the phone: {"do": "add", "name"} | {"do": "rename", "group", "name"} |
+        {"do": "delete", "group"} | {"do": "move", "agent", "group" ("" takes it out of its group)}."""
+        do, name = body.get("do"), " ".join(str(body.get("name") or "").split())[:60]
+        gid = str(body.get("group") or "")
+        with self.lock:
+            groups, of = self._read()
+            known = {g["id"] for g in groups}
+            if do == "add":
+                if not name:
+                    raise Problem("Give the group a name")
+                if len(groups) >= self.MOST:
+                    raise Problem("That's a lot of groups already")
+                gid = secrets.token_hex(4)
+                groups.append({"id": gid, "name": name})
+            elif gid and gid not in known:
+                raise Problem("That group isn't there any more")
+            elif do == "rename" and gid and name:
+                next(g for g in groups if g["id"] == gid)["name"] = name
+            elif do == "delete" and gid:
+                groups = [g for g in groups if g["id"] != gid]
+                of = {k: v for k, v in of.items() if v != gid}
+            elif do == "move" and body.get("agent"):
+                of.pop(str(body["agent"]), None)
+                if gid:
+                    of[str(body["agent"])] = gid
+            else:
+                raise Problem("That can't be done")
+            self._write(groups, of)
+            return gid
+
+    def carry(self, old, new):
+        """An agent got a new id (it was moved into a window the phone can reach): its group goes with it."""
+        with self.lock:
+            groups, of = self._read()
+            if old in of and new and new != old:
+                of[new] = of.pop(old)
+                self._write(groups, of)
 PICTURE_SHOWN = 3 << 20     # a Teams picture bigger than this isn't shown on the phone (it's still sent)
 
 
@@ -1237,9 +1321,10 @@ SECURITY_HEADERS = {
 }
 
 
-def make_handler(data_file, devs, teams=None):
+def make_handler(data_file, devs, teams=None, groups=None):
     app = web.App(data_file, start_agent=start_in_folder, agents=launchers)
     teams = teams or TeamsReader()
+    groups = groups or AgentGroups()
 
     def ask_teams(what, wait=15):
         """Ask the Teams reader, if Teams is turned on in Ideas."""
@@ -1345,7 +1430,10 @@ def make_handler(data_file, devs, teams=None):
                     for s in list_sessions():
                         with contextlib.suppress(Problem):
                             found.append(describe(s))
-                    self._send(200, {"sessions": found,
+                    made, of = groups.view(found)
+                    for s in found:
+                        s["group"] = of.get(s["id"], "")
+                    self._send(200, {"sessions": found, "groups": made,
                                      "projects": [{"id": p["id"], "name": p["name"], "where": p.get("where", ""),
                                                    "list": bool(p.get("list"))} for p in projects(data_file)],
                                      "agents": [{"id": k, "name": agents_mod.LAUNCHERS[k]["name"]}
@@ -1464,8 +1552,12 @@ def make_handler(data_file, devs, teams=None):
                     self._send(200, {"ok": True, "id": sid})
                 elif path == "/api/takeover":       # a Claude Code in a plain terminal: continue it here
                     sid = move_to_tmux(str(body.get("id")), body.get("cols"))
+                    with contextlib.suppress(OSError):
+                        groups.carry(str(body.get("id")), sid)
                     audit(dev, self.ip, "moved to the phone", str(body.get("id")))
                     self._send(200, {"ok": True, "id": sid})
+                elif path == "/api/group":          # the groups agents are sorted into, on the phone
+                    self._send(200, {"ok": True, "group": groups.change(body)})
                 elif path == "/api/end":
                     end_session(str(body.get("id")))
                     audit(dev, self.ip, "ended", str(body.get("id")))

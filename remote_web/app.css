@@ -428,6 +428,23 @@ h1, h2, p { margin: 0; }
   .mate { --fill: color-mix(in oklab, var(--c, var(--accent)) 86%, #000); }
 }
 .mate:active { transform: scale(0.95); }
+/* groups of agents, and one being dragged into another (holdAgent in app.js) */
+.crew .mate { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.crew-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin: 12px 0 -4px 6px; min-width: 0; transition: opacity 0.18s; }
+.crew-head b { flex: 1; min-width: 0; font: 700 19px/1.2 var(--display); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crew-head .num { font: 600 14px/1 var(--display); color: var(--muted); font-variant-numeric: tabular-nums; }
+.crew-empty { grid-column: 1 / -1; margin: 0; padding: 22px 14px; border: 1.5px dashed color-mix(in srgb, var(--muted) 40%, transparent); border-radius: 24px; font-size: 14.5px; color: var(--muted); text-align: center; transition: opacity 0.18s, border-color 0.18s, color 0.18s; }
+.crew.sorting > .mate { transition: opacity 0.18s, transform 0.28s var(--pop); }
+.crew.sorting > :not(.aimed) { opacity: 0.38; }
+.crew.sorting > .mate.lifted { opacity: 0.16; }
+.crew.sorting > .crew-empty.aimed { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.crew.sorting > .crew-head.aimed b { color: var(--accent); }
+.mate.crew-ghost {
+  position: fixed; z-index: 60; margin: 0; pointer-events: none; animation: none; opacity: 1;
+  transition: box-shadow 0.2s, transform 0.12s ease-out; will-change: transform;
+}
+.mate.crew-ghost.up { box-shadow: 0 26px 44px -16px rgba(0, 0, 0, 0.5); }
+@media (prefers-reduced-motion: reduce) { .mate.crew-ghost { transition: none; } }
 .mate-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .mood { padding-top: 5px; font: 700 13px/1.2 var(--display); color: var(--on-soft); text-align: right; }
 .face { display: flex; gap: 5px; flex: none; height: 31px; align-items: center; }

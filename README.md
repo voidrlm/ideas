@@ -165,6 +165,12 @@ tick, edit or delete waits on the phone, marked "Not sent yet", and is sent when
 The Wallet isn't kept when it has a password, images aren't kept, and the agents need your computer.
 Unlinking the phone clears what it kept.
 
+**Groups of agents.** On the phone's Agents screen, **New Group…** in the menu makes a group ("Work",
+"Side projects"…). Hold an agent for a moment and it comes loose: drag it over a group and let go, or back
+up among the others to take it out. An agent's own menu has **Move to Group…** too, and a group's menu
+renames or deletes it (its agents keep running). Your computer keeps the groups, so every linked phone
+shows the same.
+
 **Groups in a list.** On the phone, a list of your own can be split into groups: **New Group…** in the
 list's menu makes one ("Backend", "Later"…). Hold a to-do for a moment and it comes loose: drag it into a
 group, out of them all, or just up and down to put the list in your order. A to-do's sheet has a **Group**

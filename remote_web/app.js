@@ -621,6 +621,132 @@ async function refreshAgents() {
   if (visible('agents')) agentsTimer = setTimeout(refreshAgents, (document.hidden ? 20000 : 3000) * slow);
 }
 
+// ---------------------------------------------------------------- groups of agents
+//
+// Your computer keeps them (so every linked phone shows the same); an agent says which one it's in.
+
+async function groupDo(change) {
+  try {
+    await api('api/group', change);
+  } catch (e) {
+    if (!(e instanceof Unlinked)) toast(e.message);
+  }
+  await refreshAgents();
+}
+
+async function newAgentGroup() {
+  const name = await askText('New Group', '', 'Work, Side projects…');
+  if (name && name.trim()) groupDo({ do: 'add', name: name.trim() });
+}
+
+function agentGroupMenu(g, count) {
+  menu([['Rename Group', async () => {
+    const name = await askText('Rename Group', g.name, 'Name');
+    if (name && name.trim()) groupDo({ do: 'rename', group: g.id, name: name.trim() });
+  }], ['Delete Group', () => {
+    if (!count || confirm(`Delete the group “${g.name}”? Its agents keep running, in no group.`)) groupDo({ do: 'delete', group: g.id });
+  }, 'danger']]);
+}
+
+// Put an agent in a group (or, with '', in none): it's there at once, and your computer is told.
+function moveAgent(id, group) {
+  const s = agentsData && agentsData.sessions.find((x) => x.id === id);
+  if (!s || (s.group || '') === group) return;
+  s.group = group;
+  agentsSeen = '';
+  renderAgents(agentsData);
+  groupDo({ do: 'move', agent: id, group });
+}
+
+// The same without dragging, from an agent's own menu.
+function pickAgentGroup(s) {
+  const groups = (agentsData && agentsData.groups) || [];
+  menu([...groups.map((g) => [(s.group === g.id ? '✓ ' : '') + g.name, () => moveAgent(s.id, g.id)]),
+        ...(s.group ? [['No Group', () => moveAgent(s.id, '')]] : [])]);
+}
+
+// Hold an agent for a moment and it comes loose: drag it over a group (or back up among the others) and let go.
+let crewDrag = null;            // the agent in the air: {id, from, to, mate, ghost, …}
+let crewHold = null;            // a finger resting on one, not yet long enough
+let crewDragEnded = 0;          // when the last drag ended (letting go opens nothing)
+
+function clearCrewHold() {
+  if (crewHold) clearTimeout(crewHold.timer);
+  crewHold = null;
+}
+
+function holdAgent(mate, s) {
+  const down = (x, y) => {
+    clearCrewHold();
+    if (x < 28) return;           // the left edge is for swiping back
+    crewHold = { x, y, timer: setTimeout(() => { crewHold = null; liftAgent(mate, s, x, y); }, 380) };
+  };
+  mate.addEventListener('touchstart', (ev) => { if (ev.touches.length === 1) down(ev.touches[0].clientX, ev.touches[0].clientY); }, { passive: true });
+  mate.addEventListener('mousedown', (ev) => { if (ev.button === 0) down(ev.clientX, ev.clientY); });
+}
+
+function liftAgent(mate, s, x, y) {
+  if (crewDrag || !mate.isConnected) return;
+  const r = mate.getBoundingClientRect(), ghost = mate.cloneNode(true);
+  ghost.classList.add('crew-ghost');
+  for (const k of ['--c', '--i', '--eye']) ghost.style.setProperty(k, mate.style.getPropertyValue(k));
+  for (const [k, v] of [['left', r.left], ['top', r.top], ['width', r.width], ['height', r.height]]) ghost.style[k] = v + 'px';
+  document.body.append(ghost);
+  mate.classList.add('lifted');
+  $('#sessions').classList.add('sorting');
+  crewDrag = { id: s.id, from: mate.dataset.sec, to: mate.dataset.sec, mate, ghost, x0: x, y0: y, x, y, raf: 0, stale: false };
+  requestAnimationFrame(() => ghost.classList.add('up'));
+  const edge = () => {            // near the top or the bottom, the page scrolls under the finger
+    if (!crewDrag) return;
+    const sc = $('#agents .scroll'), box = sc.getBoundingClientRect();
+    const by = crewDrag.y < box.top + 90 ? -Math.ceil((box.top + 90 - crewDrag.y) / 7) : crewDrag.y > box.bottom - 110 ? Math.ceil((crewDrag.y - box.bottom + 110) / 7) : 0;
+    if (by) { sc.scrollTop += by; aimAgent(crewDrag.x, crewDrag.y); }
+    crewDrag.raf = requestAnimationFrame(edge);
+  };
+  crewDrag.raf = requestAnimationFrame(edge);
+  aimAgent(x, y);
+}
+
+// Which group it would join if let go here: that one stays bright, the rest dim.  Nothing changes place
+// while it's in the air, so nothing slides under the finger.
+function aimAgent(x, y) {
+  const d = crewDrag;
+  d.x = x; d.y = y;
+  d.ghost.style.transform = `translate(${x - d.x0}px, ${y - d.y0}px) scale(1.05) rotate(-2deg)`;
+  const under = document.elementFromPoint(x, y), at = under && under.closest('#sessions > [data-sec]');
+  if (at) d.to = at.dataset.sec;          // (between things, it stays with the last one)
+  for (const e of $('#sessions').children) e.classList.toggle('aimed', e.dataset.sec === d.to);
+}
+
+function endAgentDrag(drop) {
+  const d = crewDrag;
+  if (!d) return;
+  crewDrag = null;
+  crewDragEnded = Date.now();
+  cancelAnimationFrame(d.raf);
+  d.ghost.remove();
+  d.mate.classList.remove('lifted');
+  $('#sessions').classList.remove('sorting');
+  for (const e of $('#sessions').children) e.classList.remove('aimed');
+  if (drop && d.to !== d.from) moveAgent(d.id, d.to);
+  else if (d.stale) refreshAgents();
+}
+
+function wireAgentDrag() {
+  const move = (ev, x, y) => {
+    if (crewDrag) { ev.preventDefault(); aimAgent(x, y); }
+    else if (crewHold && Math.hypot(x - crewHold.x, y - crewHold.y) > 7) clearCrewHold();      // it's a scroll
+  };
+  document.addEventListener('touchmove', (ev) => move(ev, ev.touches[0].clientX, ev.touches[0].clientY), { passive: false });
+  document.addEventListener('mousemove', (ev) => move(ev, ev.clientX, ev.clientY));
+  for (const name of ['touchend', 'mouseup']) document.addEventListener(name, () => { clearCrewHold(); endAgentDrag(true); });
+  document.addEventListener('touchcancel', () => { clearCrewHold(); endAgentDrag(false); });
+  document.addEventListener('contextmenu', (ev) => { if (crewDrag || crewHold) ev.preventDefault(); });
+  $('#sessions').addEventListener('click', (ev) => {         // letting go is not a tap: the agent under the finger doesn't open
+    if (Date.now() - crewDragEnded < 450) { ev.stopPropagation(); ev.preventDefault(); }
+  }, true);
+}
+
 function folderName(s) {
   if (s.home) return 'Home folder';
   return (s.folder || '').replace(/\/+$/, '').split('/').pop() || s.name || '';
@@ -760,6 +886,7 @@ function changeLook(face, mate, was, look, state) {
 }
 
 function renderAgents(data) {
+  if (crewDrag) { crewDrag.stale = true; return; }         // an agent is in the air: nothing moves under it
   const box = $('#sessions');
   const seen = JSON.stringify(data);
   if (seen === agentsSeen && box.children.length) return;      // nothing changed: leave them be
@@ -769,6 +896,8 @@ function renderAgents(data) {
   $('#empty').hidden = true;
   let asking = 0, working = 0, i = 0;
   const looks = {};
+  const groups = data.groups || [], tiles = { '': [] };       // the agents of each group; '' is those in none
+  for (const g of groups) tiles[g.id] = [];
   for (const s of data.sessions) {
     const reach = s.control || s.direct;
     const state = !reach ? 'off' : ['working', 'asking', 'idle'].includes(s.state) ? s.state : 'off';
@@ -800,13 +929,31 @@ function renderAgents(data) {
       else if (s.resumable) takeOver(s);
       else toast('This one was started in a plain terminal, so it can only be listed.');
     });
-    frag.append(mate);
+    const sec = tiles[s.group] ? s.group : '';
+    mate.dataset.sec = sec;
+    if (groups.length) holdAgent(mate, s);
+    tiles[sec].push(mate);
   }
+  frag.append(...tiles['']);
   const blank = button('mate ghost' + (data.sessions.length ? '' : ' alone'), undefined, openNew);
   blank.style.setProperty('--i', i);
   blank.append(icon('plus'), el('b', 'mate-title', data.sessions.length ? 'Start another' : 'No agents running'));
   if (!data.sessions.length) blank.append(el('span', 'mate-where', 'Start Claude Code, Codex or OpenRouter in your home folder or one of your projects.'));
+  blank.dataset.sec = '';
   frag.append(blank);
+  for (const g of groups) {
+    const head = el('div', 'crew-head'), more = button('grp-more', undefined, () => agentGroupMenu(g, tiles[g.id].length));
+    more.setAttribute('aria-label', `Group ${g.name}`);
+    more.append(icon('more'));
+    head.dataset.sec = g.id;
+    head.append(el('b', '', g.name), el('span', 'num', tiles[g.id].length ? String(tiles[g.id].length) : ''), more);
+    frag.append(head, ...tiles[g.id]);
+    if (!tiles[g.id].length) {
+      const empty = el('p', 'crew-empty', data.sessions.length ? 'Hold an agent and drag it here' : 'Nothing in this group yet');
+      empty.dataset.sec = g.id;
+      frag.append(empty);
+    }
+  }
   box.replaceChildren(frag);
   lastLooks = looks;
   const doing = [working ? `${working} working` : '', asking ? `${asking} need${asking === 1 ? 's' : ''} you` : ''].filter(Boolean);
@@ -1458,6 +1605,7 @@ function chatMenu() {
     }], ['Page Up', () => sendKey('pageup')], ['Page Down', () => sendKey('pagedown')]);
   }
   items.push(...notifyItem());
+  if (agentsData && agentsData.groups && agentsData.groups.length) items.push(['Move to Group…', () => pickAgentGroup(s)]);
   if (s.ours) {
     items.push(['End This Session', async () => {
       if (!confirm(`End ${s.title || AGENT_NAMES[s.agent] || 'the agent'}? Anything it's doing stops.`)) return;
@@ -1485,7 +1633,8 @@ function wire() {
   for (const b of document.querySelectorAll('.back')) b.addEventListener('click', () => history.back());
   window.addEventListener('popstate', back);
   $('#new-btn').addEventListener('click', openNew);
-  $('#menu-btn').addEventListener('click', () => menu([...notifyItem(), ['Refresh', refreshAgents], usageItem(), unlinkItem()]));
+  $('#menu-btn').addEventListener('click', () => menu([['New Group…', newAgentGroup], ...notifyItem(), ['Refresh', refreshAgents], usageItem(), unlinkItem()]));
+  wireAgentDrag();
   $('#chat-menu').addEventListener('click', chatMenu);
   $('#menu-close').addEventListener('click', () => shut($('#menu')));
   $('#new-cancel').addEventListener('click', () => shut($('#new-dialog')));
