@@ -115,7 +115,8 @@ Console, kitty, foot, WezTerm, Alacritty, Konsole or xterm.
 Watch your coding agents and talk to them from your phone, wherever you are.
 
 1. Press the phone button at the top of the sidebar (or **Main Menu → Remote Access**) and turn on **Remote Access**.
-2. **At home, on the same Wi-Fi**, point your phone's camera at the QR code and open the link. The phone warns
+2. Point your phone's camera at the QR code and open the link. When your computer is reachable over IPv6
+   ("Ready, from anywhere with IPv6") that works on mobile data too; otherwise be on the same Wi-Fi. The phone warns
    that the connection isn't private (see below): go on.
 3. Ideas asks whether to let that phone link: press **Allow**. It then shows an **install password**.
 4. The phone downloads a certificate of its own. Install it (iPhone: Settings → *Profile Downloaded* →
@@ -135,7 +136,10 @@ phone's own certificate is (below).
 
 - *Anywhere* (the default) asks your router to open port 47800 to your computer (UPnP, which most home
   routers have on) and puts your public address in the QR code, so the link works from any network.
-  - If your router doesn't do UPnP, forward TCP port 47800 to your computer in the router's settings
+  - If your router doesn't do UPnP but your computer has a public IPv6 address of its own (Xfinity and many
+    other providers give one), Ideas uses that: nothing to open, and the QR code works on mobile data too.
+    The dialog says **Ready, from anywhere with IPv6**. Networks without IPv6 can't reach it that way.
+  - Otherwise, forward TCP port 47800 to your computer in the router's settings
     and type your public IP address, or better a free dynamic DNS name (DuckDNS, No-IP…), under
     **Public Address**. Your provider may change your public IP now and then; a DNS name keeps the link working.
   - If your internet provider shares one public address between customers (CGNAT, common on mobile
@@ -160,10 +164,12 @@ or typed into: no program can do that to another terminal. To scroll in a window
   readable by you alone) and signs one certificate per linked phone. The phone keeps that certificate's key
   in its key store, which doesn't let it out, not even to the page.
 - **From the internet, nothing without a linked phone's certificate gets past the TLS handshake**: not the
-  page, not a login form, not an error message. There's no password to guess and no session to steal.
+  page, not a login form, not an error message. The one exception is while you're linking a phone (the
+  code is showing in Ideas, or a phone that used it is waiting for your Allow): then a phone without one
+  may load the page and ask to link, and nothing else. There's no password to guess and no session to steal.
   Someone who pretends to be your computer (on hotel Wi-Fi, say) gets nothing they can use: the
   certificate check is tied to that one connection, so it can't be passed on to your real computer.
-- **Linking only works on your own network**, only while the Remote Access dialog is open, with a
+- **Linking only works while the Remote Access dialog is open**, with a
   one-time code that changes every minute (it sits after the `#` in the address, which browsers never
   send), and **only when you press Allow** on the computer. The certificate is handed out once; the password
   that unlocks it is shown only on your computer's screen.

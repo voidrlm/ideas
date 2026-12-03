@@ -26,11 +26,12 @@ only" uses the local address only.
 Who can use it.  Only linked devices, each with a certificate of its own.  This computer keeps a small
 certificate authority (ensure_device_ca) and signs one certificate per phone; the phone keeps its key in
 its key store.  Every connection's certificate is checked in the TLS handshake (TLS 1.3 only): from the
-internet nothing without a linked phone's certificate gets past it, and each request is matched to a
-device still linked here, so unlinking takes effect at once.  Linking works only from your own network,
-while the Link a Device dialog is open in Ideas, with a one-time code from the QR code (after the "#",
-which browsers never send) and only once you press Allow in Ideas, which shows the password that unlocks
-the phone's certificate file.  What linked devices do is written to audit.log.
+internet nothing without a linked phone's certificate gets past it, except while you're linking a phone
+(linking_open), and each request is matched to a device still linked here, so unlinking takes effect at
+once.  Linking works only while the Link a Device dialog is open in Ideas, with a one-time code from the
+QR code (after the "#", which browsers never send) and only once you press Allow in Ideas, which shows
+the password that unlocks the phone's certificate file.  From your own network or, over IPv6, from
+mobile data too.  What linked devices do is written to audit.log.
 
 The app runs the service as the systemd user unit ideas-remote, so it keeps going when Ideas is
 closed, until you turn Remote Access off.
@@ -263,6 +264,23 @@ def approve_request(rid):
         raise Problem("That request has expired. Scan the code again")
     audit(None, req.get("ip", ""), "allowed to link", req["name"])
     return password
+
+
+_OPEN_CACHE = [0.0, False]
+
+
+def linking_open():
+    """True while a phone may be linked: the Link a Device code is showing in Ideas, or a phone that used it is
+    waiting to be allowed or to take its certificate.  Only then may a phone without a certificate get past
+    the TLS handshake from outside your network; the rest of the time nothing without one does."""
+    if time.time() - _OPEN_CACHE[0] < 1:
+        return _OPEN_CACHE[1]
+    conf, now = _read_json(CONFIG), time.time()
+    is_open = (conf.get("pair") or {}).get("expires", 0) > now or any(
+        r.get("status") in ("pending", "approved") and not r.get("taken") and r.get("expires", 0) > now
+        for r in conf.get("requests") or ())
+    _OPEN_CACHE[:] = [now, is_open]
+    return is_open
 
 
 def link_state(rid, secret):
@@ -1123,10 +1141,6 @@ def make_handler(data_file, devs):
                 self._error(400, str(e))
                 return
             if path == "/api/link":                 # a phone that scanned the code asks to be linked
-                if not is_local_address(self.ip):
-                    audit(None, self.ip, "tried to link from outside your network")
-                    self._error(403, "Link this phone while it's on the same Wi-Fi as your computer.")
-                    return
                 if devs.guessing():
                     self._error(429, "Too many tries. Wait a few minutes.")
                     return
@@ -1250,7 +1264,10 @@ class Server(ThreadingHTTPServer):
 
     def get_request(self):
         sock, addr = self.socket.accept()
-        ctx = self.local_ctx if is_local_address(addr[0]) else self.outside_ctx
+        # From outside, a device certificate is required, except while you're linking a phone in Ideas (its
+        # code, and then your Allow, are what let a new phone in; every other request still needs a linked
+        # device's certificate, see _device).
+        ctx = self.local_ctx if is_local_address(addr[0]) or linking_open() else self.outside_ctx
         return ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), addr
 
     def _take(self, ip):

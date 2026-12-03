@@ -57,7 +57,7 @@ function unlinked(message) {
   $('#install').hidden = true;
   $('#pair-title').textContent = 'Ideas Remote';
   $('#pair-text').textContent = message ||
-    'This phone isn’t linked, or its certificate isn’t installed. On your computer, open Ideas → Remote Access and scan the code while your phone is on the same Wi-Fi.';
+    'This phone isn’t linked, or its certificate isn’t installed. On your computer, open Ideas → Remote Access and scan the code.';
 }
 
 function deviceName() {

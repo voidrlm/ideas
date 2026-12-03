@@ -3334,13 +3334,16 @@ class RemoteDialog(Adw.Dialog):
         ready = on and bool(st["lan_url"]) and st["phase"] == "ready"
         self.link_group.set_visible(on)
         now = dt.datetime.now().timestamp()
-        # Linking happens on your own Wi-Fi (the computer refuses it from anywhere else), so the code holds
-        # the address on this network; once linked, the phone moves to the one that works from anywhere.
-        if ready and (not self.code or self.code_url != st["lan_url"] or now - self.code_at > self.CODE_EVERY):
+        # Over IPv6 this computer's own address works both on your Wi-Fi and on mobile data, so the code holds
+        # that one; otherwise the address on this network (a router's outside address often doesn't work from
+        # inside), and once linked the phone moves to the one that works from anywhere.
+        anywhere = st["public"] and st.get("via") == "ipv6"
+        code_url = st["url"] if anywhere else st["lan_url"]
+        if ready and (not self.code or self.code_url != code_url or now - self.code_at > self.CODE_EVERY):
             try:
                 self.code = remote.open_pairing()
-                self.code_at, self.code_url = now, st["lan_url"]
-                self.qr.set_paintable(qr_texture(remote.pairing_link(st["lan_url"], self.code)))
+                self.code_at, self.code_url = now, code_url
+                self.qr.set_paintable(qr_texture(remote.pairing_link(code_url, self.code)))
             except (OSError, ValueError) as e:
                 self.code = None
                 self.qr_hint.set_label(f"Couldn't make a code: {e}")
@@ -3349,11 +3352,14 @@ class RemoteDialog(Adw.Dialog):
             self.qr.set_paintable(None)
         self.qr_frame.set_visible(ready)
         if ready:
-            wifi = remote.wifi_name()
-            where = f"Wi-Fi “{wifi}”" if wifi else "the same Wi-Fi as this computer"
-            after = "after that it works from anywhere" if st["public"] else "after that it works on this Wi-Fi"
-            hint = (f"First connect your phone to {where}, not mobile data: linking only works on your own "
-                    f"network ({after}). Then point its camera at the code and open the link. The code works once and changes every minute. The phone first warns that the connection "
+            if anywhere:
+                first = "Point your phone's camera at the code and open the link (Wi-Fi or mobile data both work)."
+            else:
+                wifi = remote.wifi_name()
+                where = f"Wi-Fi “{wifi}”" if wifi else "the same Wi-Fi as this computer"
+                first = (f"First connect your phone to {where}, not mobile data: this computer can't be reached "
+                         "from outside yet. Then point its camera at the code and open the link.")
+            hint = (f"{first} The code works once and changes every minute. The phone first warns that the connection "
                     "isn't private: this computer made its own certificate, so tap Advanced or Show Details and go "
                     "on. Then allow the phone here, and install the certificate it's given.")
         elif on and st["error"]:
