@@ -59,6 +59,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # run with -I: find ideas_agents
 import ideas_agents as agents_mod  # noqa: E402  (standard library only)
 import ideas_chat as chat  # noqa: E402
+import ideas_usage as usage  # noqa: E402
 import ideas_web as web  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1139,6 +1140,10 @@ def make_handler(data_file, devs):
                     self._send(200, res)
                 elif url.path == "/api/chat":
                     self._send(200, read_chat(q.get("id", ""), int(q.get("since") or 0), int(q.get("before") or 0)))
+                elif url.path == "/api/usage":          # how much of the Cloudflare plan is used
+                    # The phone's own look every few minutes makes do with an hour-old figure from
+                    # Cloudflare (plus what Ideas counted since); opening the usage sheet asks afresh.
+                    self._send(200, usage_report(usage.FRESH if q.get("fresh") == "1" else 3600) or {"rows": []})
                 elif url.path == "/api/app":            # Ideas itself: the lists…
                     self._send(200, app.overview(dev["id"]))
                 elif url.path == "/api/list":           # …what's in one (or what a search finds)…
@@ -1313,9 +1318,20 @@ def tls_context(cert, key):
 # -- your own Cloudflare Worker (relay/worker.js), so the phone reaches this computer from anywhere
 
 def relay_settings():
-    """{"url": your Worker's address or "", "secret": what it and this computer share or ""}."""
+    """{"url": your Worker's address or "", "secret": what it and this computer share or "",
+    "plan": "free" or "paid" (your Cloudflare Workers plan), "account": your Cloudflare account's id or ""}."""
     d = _read_json(RELAY)
-    return {"url": d.get("url") or "", "secret": d.get("secret") or ""}
+    return {"url": d.get("url") or "", "secret": d.get("secret") or "",
+            "plan": d.get("plan") if d.get("plan") in usage.PLANS else "free", "account": d.get("account") or ""}
+
+
+def set_relay_plan(plan):
+    """Which Cloudflare Workers plan you're on: it decides what the usage is measured against."""
+    if plan not in usage.PLANS:
+        raise Problem("No such plan")
+    d = _read_json(RELAY)
+    d["plan"] = plan
+    _write_json(RELAY, d)
 
 
 def relay_secret():
@@ -1355,10 +1371,12 @@ WRANGLER = "wrangler@4"
 ANSI_CODES = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
-def cloudflare_setup(progress=lambda text: None):
-    """One click: sign in to Cloudflare (in the browser, if not signed in yet), deploy relay/ to your account
-    as the Worker "ideas-relay", give it this computer's secret, and remember its address.  progress(text)
-    hears each step.  Returns the Worker's address; raises Problem with what to do if a step fails."""
+IN_SERVICE = False          # serve() says so: this is the background service, not the app
+
+
+def wrangler_runner():
+    """A function that runs Cloudflare's own tool: run(*args, stdin=None, timeout=300) -> (exit code, what
+    it printed).  Raises Problem if Node.js isn't there."""
     # Apps opened from the app grid may not have ~/.local/bin and the like on their PATH: look there too.
     home = os.path.expanduser("~")
     extra = [os.path.join(home, d) for d in (".local/bin", "bin", ".volta/bin", ".npm-global/bin")] + \
@@ -1373,14 +1391,27 @@ def cloudflare_setup(progress=lambda text: None):
         shutil.copyfile(os.path.join(HERE, "relay", name), os.path.join(work, name))
     env = dict(os.environ, NO_COLOR="1", FORCE_COLOR="0", WRANGLER_SEND_METRICS="false",
                PATH=os.pathsep.join([os.path.dirname(npx), path]))    # npx starts `node` from the PATH
+    # Inside the service (little memory allowed, on purpose) Node gets a scope of its own.
+    scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect"] \
+        if IN_SERVICE and shutil.which("systemd-run") else []
 
-    def wrangler(*args, stdin=None, timeout=300):
+    def run(*args, stdin=None, timeout=300):
         try:
-            r = subprocess.run([npx, "-y", WRANGLER, *args], cwd=work, env=env, input=stdin, text=True,
+            r = subprocess.run([*scope, npx, "-y", WRANGLER, *args], cwd=work, env=env, input=stdin, text=True,
                                capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired as e:
             raise Problem("Cloudflare took too long. Press Set Up again.") from e
         return r.returncode, ANSI_CODES.sub("", (r.stdout or "") + (r.stderr or ""))
+    run.env = env
+    return run
+
+
+def cloudflare_setup(progress=lambda text: None):
+    """One click: sign in to Cloudflare (in the browser, if not signed in yet), deploy relay/ to your account
+    as the Worker "ideas-relay", give it this computer's secret, and remember its address.  progress(text)
+    hears each step.  Returns the Worker's address; raises Problem with what to do if a step fails."""
+    wrangler = wrangler_runner()
+    env = wrangler.env
 
     def why(out):
         lines = [ln.strip(" ▲✘[]") for ln in out.splitlines() if ln.strip() and not ln.startswith(("npm ", " ⛅", "─"))]
@@ -1397,6 +1428,9 @@ def cloudflare_setup(progress=lambda text: None):
     accounts = list(dict.fromkeys(re.findall(r"\b[0-9a-f]{32}\b", out)))
     if accounts:
         env["CLOUDFLARE_ACCOUNT_ID"] = accounts[0]      # more than one: the first, wrangler can't ask here
+        d = _read_json(RELAY)
+        d["account"] = accounts[0]                      # whose usage to ask Cloudflare about
+        _write_json(RELAY, d)
 
     progress("Putting your Worker on Cloudflare…")
     code, out = wrangler("deploy")
@@ -1419,6 +1453,45 @@ def cloudflare_setup(progress=lambda text: None):
     return set_relay_url(url)
 
 
+def cloudflare_credentials():
+    """(token, account id) to ask Cloudflare about your usage: the sign-in that Set Up made, as its own
+    tool hands it out.  Raises usage.Problem when there isn't one."""
+    try:
+        run = wrangler_runner()
+        code, out = run("whoami", timeout=180)      # this also renews the sign-in when it has run out
+        if code or "not authenticated" in out.lower():
+            raise Problem("not signed in to Cloudflare on this computer")
+        account = relay_settings()["account"]
+        if not account:
+            accounts = list(dict.fromkeys(re.findall(r"\b[0-9a-f]{32}\b", out)))
+            if not accounts:
+                raise Problem("Cloudflare didn't say which account this is")
+            account = accounts[0]
+            d = _read_json(RELAY)
+            d["account"] = account
+            _write_json(RELAY, d)
+        code, out = run("auth", "token", "--json", timeout=180)
+        found = re.search(r'"token"\s*:\s*"([^"\\]+)"', out)
+        if code or not found:
+            raise Problem("Cloudflare's tool didn't hand out the sign-in")
+        return found.group(1), account
+    except (Problem, OSError) as e:
+        raise usage.Problem(str(e)) from e
+
+
+def usage_report(fresh=usage.FRESH):
+    """How much of your Cloudflare plan is used (see ideas_usage.report), or None before Set Up.
+    Cloudflare is asked for its own figure, in the background, when the one at hand is older than `fresh`
+    seconds (asking starts Cloudflare's tool, so not too often)."""
+    cf = relay_settings()
+    if not cf["url"]:
+        return None
+    if usage.due(REMOTE_DIR, cf["plan"], fresh) and not cf["url"].startswith("http://"):
+        threading.Thread(target=usage.refresh, args=(REMOTE_DIR, cf["plan"], cloudflare_credentials),
+                         daemon=True).start()
+    return usage.report(REMOTE_DIR, cf["plan"])
+
+
 class RelayClient(threading.Thread):
     """Keeps one WebSocket open to your Worker and answers what it passes down: each request goes to this
     computer's own server, exactly as if the phone had come straight here.  Standard library only."""
@@ -1427,9 +1500,10 @@ class RelayClient(threading.Thread):
     KEEP = ("authorization", "content-type", "origin", "accept", "user-agent", "if-none-match", "host")
     DROP = ("connection", "keep-alive", "transfer-encoding", "content-length", "server", "date")
 
-    def __init__(self, url, secret, port, changed):
+    def __init__(self, url, secret, port, changed, count=lambda **what: None):
         super().__init__(daemon=True)
         self.url, self.secret, self.port, self.changed = url, secret, port, changed
+        self.count = count          # count(requests=…, messages=…): what this costs of your Cloudflare plan
         self.state, self.error = "connecting", ""
         self.stopping = threading.Event()
         self.sock, self.buf = None, b""
@@ -1559,6 +1633,7 @@ class RelayClient(threading.Thread):
                 raise OSError("the WebSocket handshake didn't check out")
             self.sock.settimeout(75)                # pongs come every 30 s; silence this long means it's gone
             self._set("connected", "")
+            self.count(requests=1)                  # connecting is a request to the Worker too
             pinger = threading.Thread(target=self._ping, daemon=True)
             pinger.start()
             while not self.stopping.is_set():
@@ -1570,6 +1645,7 @@ class RelayClient(threading.Thread):
                 except ValueError:
                     continue
                 if isinstance(m, dict) and m.get("t") == "req":
+                    self.count(requests=1)
                     threading.Thread(target=self._answer, args=(m,), daemon=True).start()
         finally:
             with contextlib.suppress(OSError):
@@ -1580,6 +1656,7 @@ class RelayClient(threading.Thread):
         while not self.stopping.wait(30) and self.sock is sock:
             try:
                 self._send(1, b'{"t":"ping"}')
+                self.count(messages=1)
             except OSError:
                 return
 
@@ -1609,9 +1686,12 @@ class RelayClient(threading.Thread):
                                             ).decode()}
         with contextlib.suppress(OSError):
             self._send(1, json.dumps(out).encode())
+            self.count(messages=1)
 
 
 def serve(data_file):
+    global IN_SERVICE
+    IN_SERVICE = True
     st = {"running": True, "pid": os.getpid(), "url": None, "phase": "starting", "error": "", "note": "",
           "started": time.time()}
 
@@ -1650,8 +1730,10 @@ def serve(data_file):
     signal.signal(signal.SIGINT, on_term)
     cf = relay_settings()
     relay = None
+    counter = usage.Counter(REMOTE_DIR)
+    counter.keep(stopping)
     if cf["url"] and cf["secret"]:
-        relay = RelayClient(cf["url"], cf["secret"], port, wake.set)
+        relay = RelayClient(cf["url"], cf["secret"], port, wake.set, counter.add)
         relay.start()
     try:
         while not stopping.is_set():
@@ -1666,6 +1748,7 @@ def serve(data_file):
     finally:
         if relay:
             relay.stop()
+        counter.flush()
         server.shutdown()
         server.server_close()
         save(running=False, url=None, phase="")

@@ -95,6 +95,8 @@ def build_css():
     .pkg-hint { margin: 2px 6px 4px 6px; }
     frame.qr-frame { border-radius: 14px; border: none; background: white; padding: 0; }
     frame.qr-frame > picture { border-radius: 14px; }
+    progressbar.usage-high > trough > progress { background-color: @warning_bg_color; }
+    progressbar.usage-full > trough > progress { background-color: @error_bg_color; }
     .expense-amount { font-feature-settings: "tnum"; font-weight: 700; }
     .month-total { font-feature-settings: "tnum"; }
     .wallet-in { color: var(--success-color); }
@@ -3182,7 +3184,7 @@ class RemoteDialog(Adw.Dialog):
         self.set_child(self.toasts)
 
         intro = Gtk.Label(wrap=True, xalign=0, css_classes=["dim-label"],
-                          label="Watch Claude Code and Codex work and type to them from your phone, wherever you are. "
+                          label="Your lists and your coding agents on your phone, wherever you are. "
                                 "Scan the code below with your phone's camera to link it.")
         body.append(intro)
 
@@ -3216,6 +3218,16 @@ class RemoteDialog(Adw.Dialog):
         self.reach_note = Gtk.Label(wrap=True, xalign=0, css_classes=["caption", "warning"], margin_start=6,
                                     margin_end=6, selectable=True)
         body.append(self.reach_note)
+
+        # How much of the Cloudflare plan is used: a meter for each thing the plan counts.
+        self.usage_group = Adw.PreferencesGroup(title="Cloudflare Usage", visible=False)
+        self.plan_row = Adw.ComboRow(title="Your Workers Plan", model=Gtk.StringList.new(["Free", "Paid"]),
+                                     subtitle="What the usage is measured against")
+        self.plan_row.set_selected(1 if remote.relay_settings()["plan"] == "paid" else 0)
+        self.plan_row.connect("notify::selected", self._on_plan)
+        self.usage_group.add(self.plan_row)
+        self.usage_rows = {}            # what's counted -> (its row, its meter)
+        body.append(self.usage_group)
 
         self.link_group = Adw.PreferencesGroup(title="Link a Device")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, halign=Gtk.Align.CENTER)
@@ -3258,6 +3270,46 @@ class RemoteDialog(Adw.Dialog):
         self.timer = GLib.timeout_add_seconds(self.REFRESH, self._tick)
         self.connect("closed", self._on_closed)
         self._tick()
+
+    # -- how much of the Cloudflare plan is used
+
+    def _on_plan(self, row, _pspec):
+        remote.set_relay_plan("paid" if row.get_selected() == 1 else "free")
+        self._show_usage(remote.usage_report())
+
+    def _show_usage(self, u):
+        self.usage_group.set_visible(bool(u))
+        if not u:
+            return
+        day = u["period"] == "day"
+        # The day ends at midnight UTC, shown as a time here; the month is Cloudflare's (UTC) too.
+        when = dt.datetime.fromtimestamp(u["resets"]).strftime("%-I:%M %p") if day else \
+            dt.datetime.fromtimestamp(u["resets"], dt.timezone.utc).strftime("%-d %B")
+        if u["source"] == "cloudflare":
+            source = "Cloudflare's own figures"
+            if u["others"]:
+                source += f", with {u['others']:,} requests from your other Workers"
+        else:
+            source = "Counted by Ideas on this computer"
+        if day:
+            what = f"Starts again at {when}. Past the limit, your phone can't reach this computer until then."
+        else:
+            what = f"Starts again on {when} (your billing day may differ). Past what's included, Cloudflare charges."
+        self.usage_group.set_description(f"{source}. {what}")
+        for r in u["rows"]:
+            if r["id"] not in self.usage_rows:
+                row = Adw.ActionRow(title=r["name"], tooltip_text=r["about"])
+                bar = Gtk.ProgressBar(valign=Gtk.Align.CENTER, width_request=110)
+                row.add_suffix(bar)
+                self.usage_group.add(row)
+                self.usage_rows[r["id"]] = (row, bar)
+            row, bar = self.usage_rows[r["id"]]
+            part = r["used"] / r["limit"]
+            left = f"{r['left']:,} left" if r["left"] else ("none left" if day else "over what's included")
+            row.set_subtitle(f"{r['used']:,} of {r['limit']:,} {'today' if day else 'this month'}, {left}")
+            bar.set_fraction(min(1.0, part))
+            for name, on in (("usage-high", 0.8 <= part < 0.95), ("usage-full", part >= 0.95)):
+                (bar.add_css_class if on else bar.remove_css_class)(name)
 
     # -- switching
 
@@ -3364,6 +3416,7 @@ class RemoteDialog(Adw.Dialog):
         self.status_row.set_title(title)
         self.status_row.set_subtitle(sub)
         self.status_icon.set_from_icon_name(icon)
+        self._show_usage(remote.usage_report() if cf_url else None)
         self.copy_btn.set_visible(bool(on and st["url"]))
 
         ready = on and bool(st["url"]) and st["phase"] == "ready"

@@ -84,7 +84,8 @@ async function refreshHome() {
     $('#home-offline').textContent = e.message;
     $('#home-offline').hidden = false;
   }
-  if (visible('home')) homeTimer = setTimeout(refreshHome, document.hidden ? 30000 : 5000);
+  checkUsage();
+  if (visible('home')) homeTimer = setTimeout(refreshHome, (document.hidden ? 30000 : 5000) * slow);
 }
 
 function chevron() {
@@ -201,7 +202,7 @@ async function refreshList() {
     $('#list-offline').textContent = e.message;
     $('#list-offline').hidden = false;
   }
-  if (visible('listv')) listTimer = setTimeout(refreshList, document.hidden ? 30000 : busy ? 2000 : 4000);
+  if (visible('listv')) listTimer = setTimeout(refreshList, (document.hidden ? 30000 : busy ? 2000 : 4000) * slow);
 }
 
 function heading(text, right) {
@@ -715,7 +716,7 @@ function openPackage(p) {
 
 function wireLists() {
   $('#home-add').addEventListener('click', newList);
-  $('#home-menu').addEventListener('click', () => menu([['New List', newList], ['Refresh', refreshHome], ...notifyItem(), unlinkItem()]));
+  $('#home-menu').addEventListener('click', () => menu([['New List', newList], ['Refresh', refreshHome], ...notifyItem(), usageItem(), unlinkItem()]));
   $('#search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 250); });
   $('#add-form').addEventListener('submit', addToList);
   $('#list-menu').addEventListener('click', listMenu);

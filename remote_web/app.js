@@ -335,6 +335,92 @@ function notifyItem() {
   })]];
 }
 
+// ---------------------------------------------------------------- how much of the Cloudflare plan is used
+
+let usageData = null, usageAt = 0, usageWarned = 0;
+let slow = 1;       // how many times less often this page checks for news (when the free plan is nearly used up)
+
+function resetText(u) {
+  const d = new Date(u.resets * 1000);
+  return u.period === 'day' ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : d.toLocaleDateString([], { day: 'numeric', month: 'long', timeZone: 'UTC' });      // Cloudflare's month is UTC
+}
+
+// Asked every few minutes (it costs a request itself).  Near the free plan's daily limit, say so once and
+// check for news less often, so what's left lasts.
+async function checkUsage(force) {
+  if (!force && Date.now() - usageAt < 5 * 60000) return usageData;
+  usageAt = Date.now();
+  try {
+    const u = await api(force ? 'api/usage?fresh=1' : 'api/usage');
+    if (!u.rows || !u.rows.length) return usageData;
+    usageData = u;
+    const level = u.period !== 'day' ? 0 : u.worst >= 0.95 ? 2 : u.worst >= 0.8 ? 1 : 0;
+    slow = [1, 2, 4][level];
+    if (level > usageWarned) {
+      toast(`${Math.min(100, Math.round(u.worst * 100))}% of today’s Cloudflare requests are used. ` +
+            `This page checks for news less often until ${resetText(u)}.`);
+    }
+    usageWarned = level;
+  } catch (e) { /* next time */ }
+  return usageData;
+}
+
+function ago(seconds) {
+  const m = Math.round((Date.now() / 1000 - seconds) / 60);
+  return m < 1 ? 'just now' : m === 1 ? 'a minute ago' : m < 60 ? `${m} minutes ago` : 'over an hour ago';
+}
+
+function usageItem() {
+  return ['Cloudflare Usage', openUsage];
+}
+
+function openUsage() {
+  openSheet('Cloudflare usage', (body) => {
+    const wait = el('div', 'empty');
+    wait.append(el('div', 'spinner'));
+    body.append(wait);
+    drawUsage(body);
+  });
+}
+
+async function drawUsage(body) {
+  const u = await checkUsage(true);
+  if (!$('#sheet').open || $('#sheet-title').textContent !== 'Cloudflare usage') return;
+  body.replaceChildren();
+  if (!u) {
+    body.append(el('p', 'facts', 'Your computer didn’t say. Close this and try again in a moment.'));
+    return;
+  }
+  const day = u.period === 'day', n = (x) => x.toLocaleString();
+  body.append(el('p', 'facts', day
+    ? `${u.plan_name} plan. The count starts again at ${resetText(u)}; past the limit this page can’t reach your computer until then.`
+    : `${u.plan_name} plan. The count starts again on ${resetText(u)} (your billing day may differ); past what’s included, Cloudflare charges.`));
+  for (const r of u.rows) {
+    const part = r.used / r.limit;
+    const card = el('div', 'usage' + (part >= 0.95 ? ' full' : part >= 0.8 ? ' high' : ''));
+    const meter = el('div', 'meter'), fill = el('i'), pair = el('div', 'pair');
+    meter.append(fill);
+    meter.setAttribute('role', 'meter');
+    meter.setAttribute('aria-label', r.name);
+    meter.setAttribute('aria-valuemin', '0');
+    meter.setAttribute('aria-valuemax', String(r.limit));
+    meter.setAttribute('aria-valuenow', String(Math.min(r.used, r.limit)));
+    requestAnimationFrame(() => requestAnimationFrame(() => { fill.style.width = Math.min(100, Math.max(part * 100, r.used ? 1.5 : 0)) + '%'; }));
+    pair.append(el('span', '', `${n(r.used)} of ${n(r.limit)} ${day ? 'today' : 'this month'}`),
+                el('b', '', part < 0.001 && r.used ? 'under 0.1%' : (part * 100).toFixed(part < 0.1 ? 1 : 0) + '%'));
+    card.append(el('div', 'label', r.name),
+                el('div', 'big', r.left ? `${n(r.left)} left` : day ? 'None left' : `${n(r.used - r.limit)} over`),
+                meter, pair, el('p', 'about', r.about + '.'));
+    body.append(card);
+  }
+  const from = u.source === 'cloudflare'
+    ? `Cloudflare’s own figures, checked ${ago(u.checked)}` +
+      (u.others ? `, with ${n(u.others)} requests from your other Workers.` : '.')
+    : 'Counted by Ideas on your computer: what your other Workers use, if you have any, isn’t in it.';
+  body.append(el('p', 'facts', from + ' To say which plan you’re on, open Remote Access in Ideas on your computer.'));
+}
+
 function unlinkItem() {
   return ['Unlink This Phone', async () => {
     if (!confirm('Unlink this phone? You’ll need to scan the code in Ideas again to use it.')) return;
@@ -396,7 +482,8 @@ async function refreshAgents() {
     $('#offline').textContent = e.message;
     $('#offline').hidden = false;
   }
-  if (visible('agents')) agentsTimer = setTimeout(refreshAgents, document.hidden ? 20000 : 3000);
+  checkUsage();
+  if (visible('agents')) agentsTimer = setTimeout(refreshAgents, (document.hidden ? 20000 : 3000) * slow);
 }
 
 function folderName(s) {
@@ -651,7 +738,7 @@ async function refreshChat(first) {
   if (visible('chat') && current) {
     const quick = Date.now() < fastUntil;
     const pace = chatMode === 'screen' ? 1200 : chatState === 'working' ? 1300 : 2500;
-    chatTimer = setTimeout(refreshChat, document.hidden ? 15000 : quick ? 500 : pace);
+    chatTimer = setTimeout(refreshChat, document.hidden ? 15000 * slow : quick ? 500 : pace * slow);
   }
 }
 
@@ -1090,7 +1177,7 @@ function wire() {
   for (const b of document.querySelectorAll('.back')) b.addEventListener('click', () => history.back());
   window.addEventListener('popstate', back);
   $('#new-btn').addEventListener('click', openNew);
-  $('#menu-btn').addEventListener('click', () => menu([...notifyItem(), ['Refresh', refreshAgents], unlinkItem()]));
+  $('#menu-btn').addEventListener('click', () => menu([...notifyItem(), ['Refresh', refreshAgents], usageItem(), unlinkItem()]));
   $('#chat-menu').addEventListener('click', chatMenu);
   $('#menu-close').addEventListener('click', () => shut($('#menu')));
   $('#new-cancel').addEventListener('click', () => shut($('#new-dialog')));

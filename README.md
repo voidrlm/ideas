@@ -145,6 +145,18 @@ between your phone and your computer, so it can see it, as it can for any site b
 says to, pick your free workers.dev subdomain once in the Cloudflare dashboard (Workers & Pages) and press
 it again. **Set Up Again** redeploys the Worker, for example after an update.
 
+**How much of your Cloudflare plan it uses.** Every time the phone's page asks for something, that's one
+request to your Worker and one to the relay inside it (a Durable Object). The free plan allows 100,000 of
+each a day, starting again at midnight UTC; past that the phone can't reach your computer until then. The
+paid plan includes 10 million Worker requests and 1 million relay requests a month, and charges for more.
+The Remote Access dialog shows a meter for each under **Cloudflare Usage**, with how many are left and when
+the count starts again; the phone has the same under **⋯ → Cloudflare Usage**. Tell Ideas which plan you're
+on in the dialog. Ideas counts what passes through your computer, and also asks Cloudflare for its own
+figure (with the sign-in that Set Up made), which includes your other Workers if you have any: the limits
+are for the whole account. On the free plan, the phone warns you at 80% and checks for news less often so
+what's left lasts. A page left open on a chat makes about 1,400 requests an hour, twice that while the
+agent is working.
+
 **How it reaches the agents.** Claude Code writes each conversation to a file as it goes, and that's what the
 phone shows as a chat. What you type on the phone is typed into the session where it already runs, in the
 same terminal window, with nothing closed or restarted: Ideas borrows the window's end of the terminal from
@@ -350,7 +362,7 @@ Your lists are kept in `~/.local/share/ideas` unless you delete that folder.
 
 Bug reports and pull requests are welcome. Ideas is plain Python with no build step:
 `ideas_core.py` holds the data model (no GTK), `ideas.py` the interface, `ideas_agents.py` finding and starting the coding agents,
-`ideas_remote.py` Remote Access (`ideas_web.py` the lists for the phone, `ideas_chat.py` Claude Code conversations as a chat; the phone's page in `remote_web/` and the QR code from `ideas_qr.py`), `ideas_git.py` the
+`ideas_remote.py` Remote Access (`ideas_web.py` the lists for the phone, `ideas_chat.py` Claude Code conversations as a chat, `ideas_usage.py` how much of the Cloudflare plan is used; the phone's page in `remote_web/` and the QR code from `ideas_qr.py`), `ideas_git.py` the
 commit-and-push feature, `ideas_canvas.py` the Canvas reader, `ideas_teams.py` the Teams reader, `ideas_presence.py` Keep Me Available, `ideas_icloud.py` the iCloud Reminders reader, `ideas_track.py` carrier detection and package tracking
 (`python3 ideas_track.py <number>` shows what Ideas sees for a package). Run `./ideas` from a clone to try your changes.
 
