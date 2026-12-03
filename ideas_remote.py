@@ -16,8 +16,12 @@ or typed into: no program can do that to another terminal.
 How the phone reaches this computer.  This computer is the server: nothing in between.  The service is
 a small HTTPS server on port 47800, with a certificate this computer makes for itself (so phones warn
 once before opening it).  "Anywhere" asks your router to open that port to this computer (UPnP) and
-tells linked phones the router's public address; if the router won't, forward the port yourself and
-enter your public address or a dynamic DNS name.  "Same Wi-Fi only" uses the local address only.
+tells linked phones the router's public address.  If the router won't (no UPnP) but this computer has a
+public IPv6 address of its own, linked phones use that: no port to open, and it works wherever the phone
+has IPv6 (mobile data usually does), as long as the router's firewall lets incoming IPv6 in.  Otherwise
+forward the port yourself and enter your public address or a dynamic DNS name.  A phone on your Wi-Fi
+that comes over IPv6 counts as on your network (its address is in your Wi-Fi's prefix).  "Same Wi-Fi
+only" uses the local address only.
 
 Who can use it.  Only linked devices, each with a certificate of its own.  This computer keeps a small
 certificate authority (ensure_device_ca) and signs one certificate per phone; the phone keeps its key in
@@ -417,7 +421,68 @@ def is_local_address(host):
         a = a.ipv4_mapped
     if a.version == 4 and a in ipaddress.ip_network("100.64.0.0/10"):
         return False
-    return a.is_private or a.is_loopback or a.is_link_local
+    if a.is_private or a.is_loopback or a.is_link_local:
+        return True
+    # A phone on your Wi-Fi often comes over IPv6 with a public address: it is on your network when that
+    # address is in one of the prefixes this computer reaches directly (your Wi-Fi's /64), not via a router.
+    return a.version == 6 and any(a in net for net in _onlink_v6())
+
+
+_V6_CACHE = {"at": 0.0, "nets": (), "addr": ""}
+
+
+def _ipv6_state():
+    """(the IPv6 networks on this computer's own links, its public IPv6 address or ""), from `ip`;
+    re-read at most every 30 s (the server asks on every connection)."""
+    import ipaddress
+    if time.time() - _V6_CACHE["at"] < 30:
+        return _V6_CACHE["nets"], _V6_CACHE["addr"]
+    nets, best = [], ""
+    try:
+        routes = json.loads(subprocess.run(["ip", "-6", "-j", "route", "show"], capture_output=True, text=True,
+                                           timeout=5).stdout or "[]")
+        links = json.loads(subprocess.run(["ip", "-6", "-j", "addr", "show", "scope", "global"],
+                                          capture_output=True, text=True, timeout=5).stdout or "[]")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        routes, links = [], []
+    for r in routes:
+        dst = r.get("dst") or ""
+        if r.get("gateway") or dst == "default" or not dst:
+            continue
+        try:
+            net = ipaddress.ip_network(dst if "/" in dst else dst + "/128", strict=False)
+        except ValueError:
+            continue
+        if net.is_global and net.prefixlen >= 48:        # a link's prefix, not something routed far away
+            nets.append(net)
+    # The address phones reach from outside: global, not temporary (those change daily), still preferred.
+    # A DHCPv6 address (/128) first: it stays the same as long as the router keeps this computer's lease.
+    found = []
+    for link in links:
+        for a in link.get("addr_info") or ():
+            if a.get("family") != "inet6" or a.get("temporary") or a.get("deprecated") or a.get("tentative") \
+                    or a.get("preferred_life_time") == 0:
+                continue
+            try:
+                ip = ipaddress.ip_address(a.get("local", ""))
+            except ValueError:
+                continue
+            if ip.is_global:
+                found.append((a.get("prefixlen") != 128, str(ip)))
+    if found:
+        best = sorted(found)[0][1]
+    _V6_CACHE.update(at=time.time(), nets=tuple(nets), addr=best)
+    return _V6_CACHE["nets"], best
+
+
+def _onlink_v6():
+    return _ipv6_state()[0]
+
+
+def public_ipv6():
+    """This computer's own public IPv6 address, or "": phones with IPv6 (most on mobile data) can reach
+    it from anywhere without the router forwarding a port, if the router's firewall lets them in."""
+    return _ipv6_state()[1]
 
 
 # --------------------------------------------------------------------------- the service's status
@@ -432,13 +497,15 @@ def _alive(pid):
 
 def status():
     """For the app: {"running", "url" (the one in the QR code), "lan_url", "public" (url works from outside),
-    "reach", "host", "phase", "error" (it can't run), "note" (what limits it), "fingerprint", "port"}."""
+    "reach", "host", "phase", "error" (it can't run), "note" (what limits it), "fingerprint", "port",
+    "via" (how it's reached from outside: "upnp", "host" (Public Address), "ipv6" or "")}."""
     st = _read_json(STATUS)
     running = bool(st.get("running")) and _alive(st.get("pid"))
     return {"running": running, "url": st.get("url") if running else None,
             "lan_url": st.get("lan_url") if running else None, "public": bool(running and st.get("public")),
             "reach": st.get("reach"), "host": st.get("host") or "", "phase": st.get("phase") if running else "",
             "error": st.get("error") or "", "note": (st.get("note") or "") if running else "",
+            "via": (st.get("via") or "") if running else "",
             "fingerprint": st.get("fingerprint") or "", "port": st.get("port")}
 
 
@@ -1109,6 +1176,30 @@ def make_handler(data_file, devs):
 
 # --------------------------------------------------------------------------- this computer as the server
 
+def wifi_name():
+    """The name of the Wi-Fi network this computer is on, or "" (wired, or NetworkManager isn't there).
+    Re-read at most every 10 s: the dialog asks every couple of seconds."""
+    if time.time() - _WIFI_CACHE[0] < 10:
+        return _WIFI_CACHE[1]
+    _WIFI_CACHE[:] = [time.time(), _wifi_name()]
+    return _WIFI_CACHE[1]
+
+
+_WIFI_CACHE = [0.0, ""]
+
+
+def _wifi_name():
+    try:
+        out = subprocess.run(["nmcli", "-t", "-f", "ACTIVE,SSID", "dev", "wifi"], capture_output=True, text=True,
+                             timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    for line in out.splitlines():
+        if line.startswith("yes:"):
+            return line[4:].replace("\\:", ":")
+    return ""
+
+
 def lan_address():
     """This computer's address on the local network (no packet is sent)."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -1354,7 +1445,7 @@ def _url(host, port):
 
 def serve(data_file, reach, public_host=""):
     st = {"running": True, "pid": os.getpid(), "reach": reach, "host": public_host, "url": None, "lan_url": None,
-          "public": False,
+          "public": False, "via": "",
           "phase": "starting", "error": "", "note": "", "fingerprint": "", "port": None, "started": time.time()}
 
     def save(**changes):
@@ -1390,39 +1481,54 @@ def serve(data_file, reach, public_host=""):
     signal.signal(signal.SIGTERM, on_term)
     signal.signal(signal.SIGINT, on_term)
     router = Router()
-    renewed, lan_before = 0, None
+    renewed, lan_before, v6_before, upnp_ok = 0, None, None, False
     try:
         while not stopping.is_set():
             lan = lan_address()
             lan_url = _url(lan, port)
+            v6 = public_ipv6()
             if reach == "lan":
-                save(url=lan_url, lan_url=lan_url, public=False, phase="ready", error="", note="")
-            elif lan != lan_before or time.time() - renewed > (router.lease or 3600) / 2 or not st["public"]:
-                lan_before, renewed = lan, time.time()
+                save(url=lan_url, lan_url=lan_url, public=False, via="", phase="ready", error="", note="")
+            elif (lan != lan_before or v6 != v6_before or time.time() - renewed > (router.lease or 3600) / 2
+                  or not upnp_ok and time.time() - renewed > 300):
+                lan_before, v6_before, renewed = lan, v6, time.time()
                 try:
                     ext_port, ip = router.open(port, lan)
                     upnp, why = True, ""
                 except Problem as e:
                     ext_port, ip, upnp, why = port, "", False, str(e)
+                upnp_ok = upnp
+                forward = (f"To use it where there's no IPv6 too, forward TCP port {port} to {lan} in your "
+                           "router's settings (on Xfinity: the Xfinity app → WiFi → Port forwarding), or turn on "
+                           "UPnP there.")
                 if public_host:
                     note = "" if upnp else (f"Make sure your router forwards TCP port {port} to {lan} "
                                             f"(its UPnP didn't answer).")
-                    save(url=_url(public_host, ext_port), lan_url=lan_url, public=True, phase="ready", error="",
-                         note=note)
+                    save(url=_url(public_host, ext_port), lan_url=lan_url, public=True, via="host", phase="ready",
+                         error="", note=note)
                 elif upnp and reachable_from_outside(ip):
-                    save(url=_url(ip, ext_port), lan_url=lan_url, public=True, phase="ready", error="", note="")
+                    save(url=_url(ip, ext_port), lan_url=lan_url, public=True, via="upnp", phase="ready", error="",
+                         note="")
+                elif v6:
+                    # No port to open: this computer has a public IPv6 address of its own, so phones with IPv6
+                    # (most phones on mobile data) come straight here.
+                    cgnat = (f" Your router's IPv4 address ({ip}) is shared with other customers (CGNAT)."
+                             if upnp else "")
+                    save(url=_url(v6, port), lan_url=lan_url, public=True, via="ipv6", phase="ready", error="",
+                         note=f"Reached from outside over IPv6 ({v6}), which works where your phone has IPv6 "
+                              f"(mobile data usually does).{cgnat} {forward}")
                 elif upnp:
-                    save(url=lan_url, lan_url=lan_url, public=False, phase="ready", error="",
+                    save(url=lan_url, lan_url=lan_url, public=False, via="", phase="ready", error="",
                          note=f"Your router's outside address ({ip}) is shared with other customers of your internet "
                               "provider (CGNAT), so this computer can't be reached from outside. It works on your "
                               "Wi-Fi; ask your provider for a public IP address to use it anywhere.")
                 else:
-                    save(url=lan_url, lan_url=lan_url, public=False, phase="ready", error="",
+                    save(url=lan_url, lan_url=lan_url, public=False, via="", phase="ready", error="",
                          note=f"Your router didn't open port {port} to this computer: {why}. "
                               f"In your router's settings, forward TCP port {port} to {lan}, then enter your "
                               "public address or a dynamic DNS name under Public Address. Until then it works on "
                               "your Wi-Fi.")
-            stopping.wait(60 if st["public"] or reach == "lan" else 300)
+            stopping.wait(60)
     finally:
         router.close()
         server.shutdown()

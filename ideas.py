@@ -3313,7 +3313,9 @@ class RemoteDialog(Adw.Dialog):
         if not on:
             title, sub, icon = "Off", "Turn it on to reach your agents from your phone", "network-offline-symbolic"
         elif st["url"] and st["phase"] == "ready":
-            if st["public"]:
+            if st["public"] and st.get("via") == "ipv6":
+                title, icon = "Ready, from anywhere with IPv6", "network-transmit-receive-symbolic"
+            elif st["public"]:
                 title, icon = "Ready, from anywhere", "network-transmit-receive-symbolic"
             elif st["reach"] == "lan":
                 title, icon = "Ready on this Wi-Fi", "network-wireless-symbolic"
@@ -3347,8 +3349,11 @@ class RemoteDialog(Adw.Dialog):
             self.qr.set_paintable(None)
         self.qr_frame.set_visible(ready)
         if ready:
-            hint = ("With your phone on the same Wi-Fi as this computer, point its camera at the code and open the "
-                    "link. The code works once and changes every minute. The phone first warns that the connection "
+            wifi = remote.wifi_name()
+            where = f"Wi-Fi “{wifi}”" if wifi else "the same Wi-Fi as this computer"
+            after = "after that it works from anywhere" if st["public"] else "after that it works on this Wi-Fi"
+            hint = (f"First connect your phone to {where}, not mobile data: linking only works on your own "
+                    f"network ({after}). Then point its camera at the code and open the link. The code works once and changes every minute. The phone first warns that the connection "
                     "isn't private: this computer made its own certificate, so tap Advanced or Show Details and go "
                     "on. Then allow the phone here, and install the certificate it's given.")
         elif on and st["error"]:
