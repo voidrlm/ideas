@@ -400,6 +400,7 @@ async function refreshAgents() {
 }
 
 function folderName(s) {
+  if (s.home) return 'Home folder';
   return (s.folder || '').replace(/\/+$/, '').split('/').pop() || s.name || '';
 }
 
@@ -417,7 +418,7 @@ function renderAgents(data) {
     const card = button('card' + (reach ? '' : ' off'));
     card.style.setProperty('--i', i++);
     const body = el('div', 'card-body');
-    body.append(el('div', 'card-name', s.title || s.name || s.folder));
+    body.append(el('div', 'card-name', s.title || (s.chat ? 'New chat' : s.name || s.folder)));
     const meta = el('div', 'card-meta');
     if (reach) meta.append(el('span', 'state ' + s.state, STATE_TEXT[s.state] || s.state));
     const where = el('span', 'where');
@@ -508,8 +509,9 @@ function setHeader(title, state) {
   if (!s) return;
   if (title) s.title = title;
   const agent = AGENT_NAMES[s.agent] || s.agent, folder = folderName(s);
-  $('#chat-title').textContent = s.title || s.name || agent || '';
-  $('#chat-folder').textContent = s.title && folder ? `${agent} in ${folder}` : agent;
+  const fresh = !s.title && (s.chat || s.starting);       // a conversation with nothing said yet
+  $('#chat-title').textContent = s.title || (fresh ? 'New chat' : s.name || agent || '');
+  $('#chat-folder').textContent = (s.title || fresh) && (folder || s.name) ? `${agent} in ${folder || s.name}` : agent;
   const was = chatState;
   chatState = state || '';
   const p = $('#chat-state');
@@ -597,13 +599,24 @@ async function refreshChat(first) {
     if (chatMode === 'chat') {
       const j = await api(`api/chat?id=${encodeURIComponent(id)}&since=${lastN}`);
       if (!current || current.id !== id) return;
+      if (j.nochat && current.starting && Date.now() - current.starting < 9000) {
+        // Just started: Claude Code says which conversation it is within a moment.  Wait for that here
+        // instead of showing its terminal.
+        setHeader(null, '');
+        renderMessages();
+        chatTimer = setTimeout(() => refreshChat(true), 500);
+        return;
+      }
       if (j.nochat) {
         current.chat = false;
+        current.starting = 0;
         if (current.control) { setMode('screen'); refreshChat(true); return; }
         throw new Error('This session has no conversation to show.');
       }
       current.chat = true;
-      Object.assign(current, { control: j.session.control, direct: j.session.direct, ours: j.session.ours });
+      current.starting = 0;
+      Object.assign(current, { control: j.session.control, direct: j.session.direct, ours: j.session.ours,
+                               home: j.session.home, folder: j.session.folder || current.folder });
       takeMessages(j, first);
     } else {
       const j = await api(`api/screen?id=${encodeURIComponent(id)}&since=${screenHash}`);
@@ -619,7 +632,7 @@ async function refreshChat(first) {
         if (stick) scrollToEnd();
       }
       // Claude Code says which conversation it is a moment after it starts: then show it as a chat.
-      if (current.agent === 'claude' && !current.chat && ++probe % 4 === 1) {
+      if (current.agent === 'claude' && !current.chat && ++probe % 2 === 1) {
         const c = await api(`api/chat?id=${encodeURIComponent(id)}&since=0`).catch(() => null);
         if (c && !c.nochat && current && current.id === id) {
           current.chat = true;
@@ -779,6 +792,18 @@ function renderMessages() {
     }
     if (p.text) b.append(p.text);
     frag.append(b);
+  }
+  if (!msgs.length && !pending.length && current) {
+    // Nothing said yet: say so, and where it'll work, instead of an empty screen.
+    const e = el('div', 'empty'), where = folderName(current) || current.name;
+    if (current.starting) {
+      e.append(el('div', 'spinner'), el('p', '', `Starting ${AGENT_NAMES[current.agent] || 'the agent'}`));
+    } else {
+      e.append(icon('chat'), el('p', ''));
+      e.lastChild.append(el('b', '', 'New chat'));
+      e.append(el('p', '', where ? `Say what you’d like done in ${current.home ? 'your home folder' : where}.` : 'Say what you’d like done.'));
+    }
+    frag.append(e);
   }
   box.replaceChildren(frag);
   // Once they've had time to arrive, they're just messages (a redraw mustn't play them again).
@@ -1014,7 +1039,8 @@ async function startNew(ev) {
     const j = await api('api/start', { project, agent, prompt: $('#new-prompt').value, cols: phoneCols() });
     shut($('#new-dialog'));
     const p = agentsData.projects.find((x) => x.id === project);
-    if (j.id) openSession({ id: j.id, agent, name: p ? p.name : '', folder: '', state: 'working', ours: true, control: true, chat: false });
+    if (j.id) openSession({ id: j.id, agent, name: p ? p.name : '', folder: '', state: 'working', ours: true, control: true,
+                            chat: agent === 'claude' ? undefined : false, starting: agent === 'claude' ? Date.now() : 0 });
     else refreshAgents();
   } catch (e) {
     if (!(e instanceof Unlinked)) $('#new-hint').textContent = e.message;

@@ -444,6 +444,11 @@ def tmux_new_session(agent, folder, detached=False, size=None):
         raise Problem("tmux isn't installed")
     cmd = ["env", "-u", "TMUX", tmux, "-L", SOCKET, "-f", ensure_tmux_conf(), "new-session"]
     if detached:
+        # Started by the service, with no window: tmux's server would be the service's own child, held to
+        # its memory limit and ended with it (turn Remote Access off, or update Ideas, and every agent
+        # started from the phone would die).  It gets a scope of its own instead.
+        if shutil.which("systemd-run"):
+            cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect"] + cmd
         cmd.append("-d")
         if size:
             cmd += ["-x", str(size[0]), "-y", str(size[1])]
@@ -689,8 +694,10 @@ def _last_line(text):
 
 
 def _public(s):
-    return {k: s.get(k) for k in ("id", "agent", "name", "folder", "control", "ours", "ended", "created", "attached",
-                                  "resumable", "direct")}
+    out = {k: s.get(k) for k in ("id", "agent", "name", "folder", "control", "ours", "ended", "created", "attached",
+                                 "resumable", "direct")}
+    out["home"] = bool(s.get("folder")) and os.path.realpath(s["folder"]) == os.path.realpath(os.path.expanduser("~"))
+    return out
 
 
 KEYS = {"enter": "Enter", "esc": "Escape", "up": "Up", "down": "Down", "left": "Left", "right": "Right",

@@ -49,12 +49,14 @@ def session_info(pid):
 
 
 def transcript_path(info):
+    """Where Claude Code keeps this conversation.  A new one has no file until its first message: it gets
+    the path the file will have, so it reads as a conversation with nothing said yet."""
     sid, cwd = info.get("sessionId"), info.get("cwd") or ""
     if not sid:
         return None
-    path = os.path.join(CLAUDE_DIR, "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd), sid + ".jsonl")
-    if os.path.exists(path):
-        return path
+    usual = os.path.join(CLAUDE_DIR, "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd), sid + ".jsonl")
+    if os.path.exists(usual):
+        return usual
     try:
         for d in os.listdir(os.path.join(CLAUDE_DIR, "projects")):
             path = os.path.join(CLAUDE_DIR, "projects", d, sid + ".jsonl")
@@ -62,7 +64,7 @@ def transcript_path(info):
                 return path
     except OSError:
         pass
-    return None
+    return usual
 
 
 # --------------------------------------------------------------------------- reading it
