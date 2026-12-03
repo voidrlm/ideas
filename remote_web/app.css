@@ -735,7 +735,7 @@ h1, h2, p { margin: 0; }
 /* ------------------------------------------------------------------ sheets */
 
 dialog.sheet {
-  border: none; padding: 10px 16px calc(env(safe-area-inset-bottom) + 16px); margin: auto auto 0; width: 100%; max-width: 560px;
+  border: none; padding: 10px 16px calc(env(safe-area-inset-bottom) + 16px); margin: auto auto var(--kb, 0px); width: 100%; max-width: 560px;
   border-radius: 26px 26px 0 0; background: var(--surface); color: var(--ink); max-height: calc(var(--vvh) - 30px);
   box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.2);
 }

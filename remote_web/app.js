@@ -423,6 +423,18 @@ function fitViewport() {
   if (!vv) return;
   document.documentElement.style.setProperty('--vvh', vv.height + 'px');
   document.documentElement.style.setProperty('--vvt', vv.offsetTop + 'px');
+  // How much of the screen's bottom the keyboard covers.  A sheet sits at the bottom of the whole screen,
+  // which on an iPhone goes on behind the keyboard: it's lifted by this much so it stands on the keyboard.
+  const under = vv.scale > 1.01 ? 0 : Math.max(0, document.documentElement.clientHeight - vv.height - vv.offsetTop);
+  document.documentElement.style.setProperty('--kb', (under > 60 ? under : 0) + 'px');
+}
+
+// With the keyboard up, what's being typed in a sheet stays in sight.
+function keepTypingInSight() {
+  const at = document.activeElement;
+  if (at && at.closest && at.closest('dialog[open]') && /^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName)) {
+    setTimeout(() => at.scrollIntoView({ block: 'nearest' }), 60);
+  }
 }
 
 function menu(items) {
@@ -1466,7 +1478,7 @@ function chatMenu() {
 function wire() {
   fitViewport();
   if (window.visualViewport) {
-    window.visualViewport.addEventListener('resize', () => { fitViewport(); if (visible('chat') && nearBottom()) scrollToEnd(); });
+    window.visualViewport.addEventListener('resize', () => { fitViewport(); keepTypingInSight(); if (visible('chat') && nearBottom()) scrollToEnd(); });
     window.visualViewport.addEventListener('scroll', fitViewport);
   }
   for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => openTab(t.dataset.tab));
