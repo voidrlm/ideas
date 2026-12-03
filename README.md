@@ -118,7 +118,9 @@ Use Ideas, and talk to your coding agents, from your phone, wherever you are.
    next to **Cloudflare**. That's the one click: if you aren't signed in to Cloudflare yet, your browser
    opens to sign in (a free account is enough, no card), and Ideas puts your own Worker on your account,
    gives it this computer's secret and connects. The status turns to **Ready, from anywhere**.
-2. Point your phone's camera at the QR code and open the link, on Wi-Fi or mobile data.
+2. Point your phone's camera at the QR code and open the link, on Wi-Fi or mobile data. Or open your
+   Worker's address on the phone first and press **Scan the Code** there: the page reads the code itself
+   (with [jsQR](https://github.com/cozmo/jsQR), Apache 2.0, kept in `remote_web/jsqr.js`).
 3. Ideas asks whether to let that phone link: press **Allow**. That's it: the phone is linked from then on,
    wherever it is, like WhatsApp Web. Add the page to your Home Screen to open it like an app.
 4. The page on your phone is Ideas itself, with two tabs:

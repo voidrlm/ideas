@@ -47,8 +47,11 @@
 <section id="pair" class="view center" hidden>
   <img src="icon.svg" alt="" class="logo">
   <h1 id="pair-title">Ideas</h1>
-  <p id="pair-text">On your computer, open <b>Ideas → Remote Access</b> and scan the code with your phone's camera.</p>
+  <div id="scanner" class="scanner" hidden><video id="scan-video" playsinline muted autoplay aria-label="What the camera sees"></video></div>
+  <p id="pair-text">On your computer, open <b>Ideas → Remote Access</b>, then scan the code it shows.</p>
   <div id="pair-spin" class="spinner" hidden></div>
+  <button id="scan-btn" class="btn accent scan-btn" type="button" hidden>Scan the Code</button>
+  <button id="scan-stop" class="link-btn" type="button" hidden>Cancel</button>
 </section>
 
 <!-- Your lists -->
@@ -83,7 +86,7 @@
       <p id="host" class="sub"></p>
     </div>
     <div id="offline" class="banner" hidden></div>
-    <div id="sessions" class="slips"></div>
+    <div id="sessions" class="crew"></div>
     <div id="empty" class="empty" hidden>
       <p><b>No agents running</b></p>
       <p>Press + to start Claude Code or Codex in one of your projects, or send a to-do from a list.</p>

@@ -348,6 +348,8 @@ function placeFrom(folder, view) {
   if (all.bottom < 40 || tab.top > innerHeight - 40) return false;
   v.style.setProperty('--ot', Math.max(0, tab.top) + 'px');
   v.style.setProperty('--ob', Math.max(0, innerHeight - all.bottom) + 'px');
+  v.style.setProperty('--ol', Math.max(0, all.left) + 'px');
+  v.style.setProperty('--or', Math.max(0, innerWidth - all.right) + 'px');
   return true;
 }
 

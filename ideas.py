@@ -3435,8 +3435,9 @@ class RemoteDialog(Adw.Dialog):
             self.qr.set_paintable(None)
         self.qr_frame.set_visible(ready)
         if ready:
-            hint = ("Point your phone's camera at the code and open the link, on Wi-Fi or mobile data. Then press "
-                    "Allow here, and the phone is linked. The code works once and changes every minute.")
+            hint = ("Point your phone's camera at the code and open the link, on Wi-Fi or mobile data. Or open the "
+                    "address shown here on the phone and press Scan the Code. Then press Allow here, and the phone is "
+                    "linked. The code works once and changes every minute.")
         elif on and st["error"]:
             hint = "The code appears once Remote Access is reachable."
         else:

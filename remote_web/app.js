@@ -73,9 +73,110 @@ function unlinked(message) {
   store(KEY_STORE, null);
   forgetKept();                 // what was saved here for offline goes with the link
   show('pair');
+  notLinked(message);
+}
+
+function notLinked(message) {
   $('#pair-title').textContent = 'Ideas';
+  $('#pair-spin').hidden = true;
   $('#pair-text').textContent = message ||
-    'This phone isn’t linked. On your computer, open Ideas → Remote Access and scan the code.';
+    'This phone isn’t linked. On your computer, open Ideas → Remote Access, then scan the code it shows.';
+  offerScan(true);
+}
+
+// ---------------------------------------------------------------- scanning the code, from this page
+
+let scan = null;        // the camera, while it's looking for the code
+
+function offerScan(on) {
+  $('#scan-btn').hidden = !(on && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+}
+
+function stopScan() {
+  if (!scan) return;
+  clearTimeout(scan.timer);
+  if (scan.stream) for (const t of scan.stream.getTracks()) t.stop();
+  scan = null;
+  const video = $('#scan-video');
+  video.pause();
+  video.srcObject = null;
+  $('#scanner').hidden = true;
+  $('#scan-stop').hidden = true;
+  $('#pair').classList.remove('scanning');
+}
+
+// The reader (jsqr.js) is only fetched when it's needed: once, on the phone that's linking.
+function loadReader() {
+  if (window.jsQR) return Promise.resolve();
+  return new Promise((ok, bad) => {
+    const s = document.createElement('script');
+    s.src = 'jsqr.js';
+    s.onload = ok;
+    s.onerror = () => { s.remove(); bad(new Error('The code reader couldn’t be loaded. Try again.')); };
+    document.head.append(s);
+  });
+}
+
+async function startScan() {
+  stopScan();
+  const mine = scan = { stream: null, timer: null }, video = $('#scan-video');
+  offerScan(false);
+  $('#pair-title').textContent = 'Scan the code';
+  $('#pair-text').textContent = 'Starting the camera…';
+  $('#pair-spin').hidden = false;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+    if (scan !== mine) { for (const t of stream.getTracks()) t.stop(); return; }       // cancelled meanwhile
+    mine.stream = stream;
+    await loadReader();
+    if (scan !== mine) return;
+    video.srcObject = stream;
+    await video.play();
+  } catch (e) {
+    if (scan !== mine) return;
+    stopScan();
+    notLinked(e && e.name === 'NotAllowedError'
+      ? 'This page isn’t allowed to use the camera. Allow it in your browser’s settings for this page, or scan the code with your phone’s Camera app.'
+      : e && ['NotFoundError', 'OverconstrainedError', 'NotReadableError'].includes(e.name)
+        ? 'The camera couldn’t be used. Scan the code with your phone’s Camera app instead.'
+        : (e && e.message) || 'The camera couldn’t be started.');
+    return;
+  }
+  $('#pair-spin').hidden = true;
+  $('#scanner').hidden = false;
+  $('#scan-stop').hidden = false;
+  $('#pair').classList.add('scanning');
+  $('#pair-text').textContent = 'On your computer, open Ideas → Remote Access, and point the camera at the code it shows.';
+  const canvas = document.createElement('canvas'), pen = canvas.getContext('2d', { willReadFrequently: true });
+  const look = () => {
+    if (scan !== mine) return;
+    if (video.readyState >= 2 && video.videoWidth) {
+      const k = Math.min(1, 800 / Math.max(video.videoWidth, video.videoHeight));
+      const w = canvas.width = Math.round(video.videoWidth * k), h = canvas.height = Math.round(video.videoHeight * k);
+      pen.drawImage(video, 0, 0, w, h);
+      const hit = window.jsQR(pen.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: 'dontInvert' });
+      if (hit && hit.data && scanned(hit.data)) return;
+    }
+    mine.timer = setTimeout(look, 150);
+  };
+  look();
+}
+
+// What the camera read.  True when it was Ideas' code (and scanning is over).
+function scanned(text) {
+  let u = null;
+  try { u = new URL(text); } catch (e) { /* not a link */ }
+  const code = u && new URLSearchParams(u.hash.slice(1)).get('p');
+  if (!code) {
+    $('#pair-text').textContent = 'That isn’t the code from Ideas. On your computer, open Ideas → Remote Access and scan the code it shows.';
+    return false;
+  }
+  stopScan();
+  if (u.origin === location.origin) askToLink(code);
+  else if (u.protocol === 'https:' && confirm(`That code is for ${u.host}, not for this page (${location.host}). Open it there?`)) location.href = u.href;
+  else notLinked('That code is for a different address than this page.');
+  return true;
 }
 
 function deviceName() {
@@ -93,6 +194,7 @@ function deviceName() {
 // Linking: ask (with the code from the QR), wait for you to allow it in Ideas, and that's it.
 async function askToLink(code) {
   show('pair');
+  offerScan(false);
   $('#pair-title').textContent = 'Linking this phone';
   $('#pair-text').textContent = 'Asking your computer…';
   $('#pair-spin').hidden = false;
@@ -106,14 +208,15 @@ async function askToLink(code) {
     store(LINK_STORE, JSON.stringify({ id: j.id, secret: j.secret }), sessionStorage);
     waitForApproval(j.id, j.secret);
   } catch (e) {
-    $('#pair-spin').hidden = true;
-    $('#pair-text').textContent = e.message;
+    notLinked(e.message);
+    $('#pair-title').textContent = 'Not linked';
   }
 }
 
 async function waitForApproval(id, secret) {
   clearTimeout(linkTimer);
   show('pair');
+  offerScan(false);
   $('#pair-title').textContent = 'Allow it on your computer';
   $('#pair-text').textContent = `Ideas is asking whether “${deviceName()}” may link. Press Allow there.`;
   $('#pair-spin').hidden = false;
@@ -149,8 +252,8 @@ async function waitForApproval(id, secret) {
     else unlinked('That request is over. Scan the code in Ideas again.');
     return;
   }
+  notLinked('It was refused on your computer.');
   $('#pair-title').textContent = 'Not linked';
-  $('#pair-text').textContent = 'It was refused on your computer.';
 }
 
 async function checkLinked(justLinked) {
@@ -276,7 +379,7 @@ function back() {
     if (placeFrom(folder, 'listv')) how = 'close';
   } else if (currentView === 'chat' && to === 'agents' && was) {
     $('#agents').hidden = false;
-    const slip = [...document.querySelectorAll('#sessions .slip')].find((f) => f.dataset.id === was.id);
+    const slip = [...document.querySelectorAll('#sessions .mate')].find((f) => f.dataset.id === was.id);
     if (placeFrom(slip, 'chat')) how = 'close';
   }
   // The phone's own Back swipe already slides the page: don't slide it a second time.
@@ -511,54 +614,65 @@ function folderName(s) {
   return (s.folder || '').replace(/\/+$/, '').split('/').pop() || s.name || '';
 }
 
-let agentsDrawn = false;
+let agentsDrawn = false, agentsSeen = "";
 // What was last said, without the marks it was written with (**, `, #, code fences).
 function plain(text) {
   return (text || '').replace(/```\w*/g, ' ').replace(/\*\*|`/g, '').replace(/^\s*(#+|>|[-*])\s+/gm, '').replace(/\s+/g, ' ').trim();
 }
 
-// Each agent is a slip, like the tickets on a kitchen rail: the band across the top says what it's doing
-// (and moves while it works), then what the conversation is, the last thing said, and on the stub where
-// it's working.  The last slip is blank: start a new one.
+// Your agents are a crew: each one a tile in a colour of its own, with a pair of eyes that show what it's
+// doing.  They read along while it works, look up at you when it needs you, blink when it's your turn,
+// and are shut when it can only be listed.  The last tile is empty: start another.
+const CREW = ['#3584e4', '#2ec27e', '#ff7800', '#9141ac', '#e01b24', '#e5a50a', '#0f9aa8', '#d6417e'];
+
+function crewColour(id) {
+  let h = 7;
+  for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return CREW[h % CREW.length];
+}
+
 function renderAgents(data) {
   const box = $('#sessions');
+  const seen = JSON.stringify(data);
+  if (seen === agentsSeen && box.children.length) return;      // nothing changed: leave them be
+  agentsSeen = seen;
   keepBeat();
   const frag = document.createDocumentFragment();
   $('#empty').hidden = true;
   let asking = 0, working = 0, i = 0;
   for (const s of data.sessions) {
     const reach = s.control || s.direct;
+    const state = !reach ? 'off' : ['working', 'asking', 'idle'].includes(s.state) ? s.state : 'off';
     if (s.state === 'asking') asking++;
     if (s.state === 'working') working++;
-    const slip = button('slip ' + (reach ? s.state : 'off'));
-    slip.dataset.id = s.id;
-    slip.style.setProperty('--i', i++);
-    const paper = el('span', 'slip-paper'), band = el('span', 'band'), body = el('span', 'slip-body'), stub = el('span', 'stub');
-    band.append(el('span', 'what', reach ? STATE_TEXT[s.state] || s.state : 'In a window'),
-                el('span', 'who', AGENT_NAMES[s.agent] || s.agent));
-    body.append(el('b', 'slip-title', s.title || (s.chat ? 'New chat' : s.name || s.folder)));
-    if (s.last) body.append(el('span', 'slip-last', plain(s.last)));
-    const where = el('span', 'where');
-    where.append(icon('folder'), el('span', '', folderName(s)));
-    stub.append(where);
-    if (reach) stub.append(icon('next'));
-    else stub.append(el('span', '', s.resumable ? 'Tap to continue it here' : 'Can only be listed'));
-    paper.append(band, body, stub);
-    slip.append(paper);
-    slip.addEventListener('click', () => {
-      if (reach) openSession(s, slip);
+    const colour = crewColour(s.id);
+    const mate = button('mate ' + state + (state !== 'off' && pale(colour) ? ' pale' : ''));
+    mate.dataset.id = s.id;
+    mate.style.setProperty('--c', colour);
+    mate.style.setProperty('--i', i++);
+    const top = el('span', 'mate-top'), face = el('span', 'face');
+    for (let n = 0; n < 2; n++) {
+      const eye = el('span', 'eye');
+      eye.append(el('b'));
+      face.append(eye);
+    }
+    top.append(face, el('span', 'mood', reach ? STATE_TEXT[s.state] || s.state : s.resumable ? 'In a window' : 'Listed only'));
+    const title = s.title || (s.chat ? 'New chat' : s.name || s.folder);
+    mate.append(top, el('b', 'mate-title', title));
+    if (state === 'asking' && s.last) mate.append(el('span', 'mate-say', plain(s.last)));
+    else mate.append(el('span', 'mate-where', `${AGENT_NAMES[s.agent] || s.agent} in ${s.home ? 'your home folder' : folderName(s)}`));
+    mate.setAttribute('aria-label', `${title}, ${STATE_TEXT[s.state] || s.state}`);
+    mate.addEventListener('click', () => {
+      if (reach) openSession(s, mate);
       else if (s.resumable) takeOver(s);
       else toast('This one was started in a plain terminal, so it can only be listed.');
     });
-    frag.append(slip);
+    frag.append(mate);
   }
-  const blank = button('slip ghost', undefined, openNew);
+  const blank = button('mate ghost' + (data.sessions.length ? '' : ' alone'), undefined, openNew);
   blank.style.setProperty('--i', i);
-  const paper = el('span', 'slip-paper'), words = el('span', 'slip-body');
-  words.append(el('b', 'slip-title', data.sessions.length ? 'Start another' : 'No agents running'),
-               el('span', 'slip-last', 'Claude Code, Codex or OpenRouter, in your home folder or one of your projects.'));
-  paper.append(icon('plus'), words);
-  blank.append(paper);
+  blank.append(icon('plus'), el('b', 'mate-title', data.sessions.length ? 'Start another' : 'No agents running'));
+  if (!data.sessions.length) blank.append(el('span', 'mate-where', 'Start Claude Code, Codex or OpenRouter in your home folder or one of your projects.'));
   frag.append(blank);
   box.replaceChildren(frag);
   const doing = [working ? `${working} working` : '', asking ? `${asking} need${asking === 1 ? 's' : ''} you` : ''].filter(Boolean);
@@ -613,7 +727,7 @@ function notify(title, body) {
 // ---------------------------------------------------------------- one agent
 
 function openSession(s, slip) {
-  push('chat', placeFrom(slip, 'chat') ? 'open' : 'push');     // the slip you pressed opens out to fill the screen
+  push('chat', placeFrom(slip, 'chat') ? 'open' : 'push');     // the tile you pressed opens out to fill the screen
   current = s;
   msgs = []; lastN = 0; shownN = 0; pending = []; openSteps = new Set(); screenHash = ''; probe = 0;
   modelNow = effortNow = '';
@@ -1275,7 +1389,10 @@ function wire() {
   });
   $('#send-form').addEventListener('submit', (ev) => { ev.preventDefault(); sendMessage(); });
   window.addEventListener('resize', () => { fitViewport(); if (chatMode === 'screen') applyFit(); });
+  $('#scan-btn').addEventListener('click', startScan);
+  $('#scan-stop').addEventListener('click', () => { stopScan(); notLinked(); });
   document.addEventListener('visibilitychange', () => {
+    if (document.hidden && scan) { stopScan(); notLinked(); }      // don't keep the camera on behind another app
     if (document.hidden || !linked) return;
     if (visible('chat')) refreshChat();
     else if (visible('agents')) refreshAgents();
