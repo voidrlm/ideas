@@ -165,6 +165,11 @@ tick, edit or delete waits on the phone, marked "Not sent yet", and is sent when
 The Wallet isn't kept when it has a password, images aren't kept, and the agents need your computer.
 Unlinking the phone clears what it kept.
 
+**Teams chats, for an agent.** Open a chat in the Teams list on the phone and its messages can be chosen:
+all of them, or tap the first one you want and then the last. **Send … to an Agent** attaches them to
+your next message to a running agent (say what to do with them, then send), or starts a new agent with
+them. From an agent's chat, the attach button offers the same, next to images.
+
 **How it reaches the agents.** Claude Code writes each conversation to a file as it goes, and that's what the
 phone shows as a chat. What you type on the phone is typed into the session where it already runs, in the
 same terminal window, with nothing closed or restarted: Ideas borrows the window's end of the terminal from

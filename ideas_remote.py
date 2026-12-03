@@ -779,19 +779,24 @@ HOME_PROJECT = "home"        # the id of "your home folder" among the places an 
 
 
 def projects(data_file):
-    """Where a new session can start: your home folder, and the lists linked to a folder that exists."""
+    """Where a new session can start: your home folder, and the lists linked to a folder that exists
+    ("where": that folder, as it's shown on the phone)."""
     home = os.path.expanduser("~")
-    out, seen = [{"id": HOME_PROJECT, "name": "Home folder", "folder": home}], {home}
+    out, seen = [{"id": HOME_PROJECT, "name": "Home folder", "folder": home, "where": ""}], {home}
+
+    def where(folder):
+        return "~" + folder[len(home):] if folder.startswith(home + os.sep) else folder
     try:
         with open(data_file, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
-        return out
+        data = {}
     for lst in data.get("lists") or ():
         folder = lst.get("folder")
         if folder and folder not in seen and os.path.isdir(folder):
             seen.add(folder)
-            out.append({"id": lst.get("id"), "name": lst.get("name") or os.path.basename(folder), "folder": folder})
+            out.append({"id": lst.get("id"), "name": lst.get("name") or os.path.basename(folder), "folder": folder,
+                        "where": where(folder), "list": True})
     return out
 
 
@@ -1133,7 +1138,8 @@ def make_handler(data_file, devs):
                         with contextlib.suppress(Problem):
                             found.append(describe(s))
                     self._send(200, {"sessions": found,
-                                     "projects": [{"id": p["id"], "name": p["name"]} for p in projects(data_file)],
+                                     "projects": [{"id": p["id"], "name": p["name"], "where": p.get("where", ""),
+                                                   "list": bool(p.get("list"))} for p in projects(data_file)],
                                      "agents": [{"id": k, "name": agents_mod.LAUNCHERS[k]["name"]}
                                                 for k in launchers()],
                                      "host": socket.gethostname(), "device": dev.get("name"),

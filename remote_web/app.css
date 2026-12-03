@@ -679,6 +679,27 @@ dialog.sheet.tall .grabber { flex: none; margin-bottom: 2px; }
 .images { display: flex; flex-wrap: wrap; gap: 9px; margin: 6px 0 15px; }
 .images .add { border: 1.5px dashed color-mix(in srgb, var(--muted) 60%, transparent); background: none; color: var(--muted); display: grid; place-items: center; padding: 0; }
 .thread { display: flex; flex-direction: column; gap: 8px; margin: 6px 0 16px; }
+/* choosing which messages of a chat go to an agent: the chosen ones are lit, the rest stand back */
+.thread.choose .m {
+  display: block; border: none; text-align: left; font: inherit; font-size: 16px; color: inherit; opacity: 0.4;
+  transition: opacity 0.18s, background 0.18s, box-shadow 0.18s;
+}
+.thread.choose .m.on { opacity: 1; background: color-mix(in srgb, var(--tint) 15%, var(--field)); box-shadow: inset 3.5px 0 0 var(--tint); }
+.thread.choose .m:active { transform: scale(0.985); }
+.picker { margin-bottom: 18px; }
+.picker .facts { margin-bottom: 8px; }
+.stack.chats { margin-top: 4px; }
+.stack.chats .btn { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; text-align: left; }
+.stack.chats .btn b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stack.chats .btn span { flex: none; font-size: 14px; font-weight: 500; color: var(--muted); }
+/* a piece of text attached to the next message (messages from a Teams chat), beside the images */
+.attached .thumb.words {
+  display: grid; grid-template-columns: auto 1fr; align-content: center; gap: 1px 8px; width: 168px; height: 68px; padding: 0 12px;
+  border-radius: 15px; background: var(--surface); box-shadow: var(--shadow), 0 0 0 0.5px var(--line);
+}
+.attached .thumb.words .ic { grid-row: 1 / 3; align-self: center; width: 22px; height: 22px; color: var(--tint); }
+.attached .thumb.words b { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.attached .thumb.words span { font-size: 12.5px; color: var(--muted); }
 .thread .m { background: var(--field); border-radius: 18px; border-bottom-left-radius: 7px; padding: 9px 14px; font-size: 16px; overflow-wrap: anywhere; white-space: pre-wrap; max-width: 94%; align-self: flex-start; }
 .thread .m .who { display: block; font-size: 12.5px; font-weight: 600; color: var(--muted); margin-bottom: 1px; white-space: normal; }
 .thread .m .quote { display: block; border-left: 3px solid var(--line); padding-left: 8px; color: var(--muted); font-size: 14px; margin-bottom: 4px; }

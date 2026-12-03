@@ -763,6 +763,116 @@ function findItem(id) {
   return null;
 }
 
+// ---------------------------------------------------------------- a Teams chat, for an agent
+
+// The messages you chose, as text an agent can read.
+function chatText(it, a, b) {
+  const all = it.messages.length, ms = it.messages.slice(a, b + 1);
+  const when = (t) => {
+    const d = new Date(t);
+    return isNaN(d) ? '' : d.toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  };
+  const lines = ms.map((m) => {
+    const quote = m.quote ? `(replying to “${m.quote.replace(/\s+/g, ' ').trim().slice(0, 200)}”) ` : '';
+    return `${when(m.time) ? '[' + when(m.time) + '] ' : ''}${m.from || 'Someone'}: ${quote}${(m.text || '').trim()}`;
+  });
+  const which = ms.length === all ? (all === 1 ? 'one message' : `${all} messages`) : `messages ${a + 1} to ${b + 1} of ${all}`;
+  return `From my Teams chat “${it.title}” (${which}):\n\n${lines.join('\n')}`;
+}
+
+// A chat's messages, to choose from: all of them to begin with; tap the first one you want, then the last.
+// The button under them says how many ("Send 3 Messages to an Agent") and calls onPick(text, how many).
+function chatPicker(it, verb, to, onPick) {
+  const wrap = el('div', 'picker'), thread = el('div', 'thread choose'), go = button('btn accent');
+  const all = it.messages.length;
+  let a = 0, b = all - 1, started = false;
+  const draw = () => {
+    [...thread.children].forEach((c, i) => {
+      c.classList.toggle('on', i >= a && i <= b);
+      c.setAttribute('aria-pressed', i >= a && i <= b ? 'true' : 'false');
+    });
+    const n = b - a + 1;
+    go.textContent = `${verb} ${n === all && all > 1 ? 'All ' : ''}${n} Message${n === 1 ? '' : 's'}${to ? ' ' + to : ''}`;
+  };
+  it.messages.forEach((m, i) => {
+    const row = button('m', undefined, () => {
+      if (started && i !== a) { [a, b] = [Math.min(a, i), Math.max(a, i)]; started = false; }
+      else { a = b = i; started = true; }
+      draw();
+    });
+    row.append(el('span', 'who', [m.from, m.time ? dayText(m.time) : ''].filter(Boolean).join(', ')));
+    if (m.quote) row.append(el('span', 'quote', m.quote));
+    row.append(m.text);
+    thread.append(row);
+  });
+  go.addEventListener('click', () => onPick(chatText(it, a, b), b - a + 1));
+  if (all > 1) wrap.append(el('p', 'facts', 'To send only part of it, tap the first message you want, then the last.'));
+  wrap.append(thread, go);
+  draw();
+  return wrap;
+}
+
+function chatNote(it, text, n) {
+  return { note: true, label: it.title, sub: `${n} message${n === 1 ? '' : 's'}`, text };
+}
+
+// From a chat in the Teams list: which agent gets it?  One that's running (it's attached to your next
+// message there, so you can say what to do with it), or a new one.
+async function sendChatTo(it, text, n) {
+  if (!agentsData) {
+    try { agentsData = await api('api/sessions'); } catch (e) { if (!(e instanceof Unlinked)) toast(e.message); return; }
+  }
+  const items = agentsData.sessions.filter((s) => s.control || s.direct).map((s) => {
+    const name = s.title || (s.chat ? 'New chat' : s.name || s.folder);
+    return [`To “${name.length > 34 ? name.slice(0, 33) + '…' : name}”`, () => {
+      shut($('#sheet'));
+      openSession(s);
+      attachments.push(chatNote(it, text, n));
+      renderAttachments();
+    }];
+  });
+  items.push(['Start a New Agent with It', () => { shut($('#sheet')); openNew(text); }]);
+  menu(items);
+}
+
+// From an agent's chat: attach messages from one of your Teams chats to the next message.
+async function attachTeams() {
+  let chats;
+  try {
+    const lists = (homeData || await api('api/app')).lists, teams = lists.find((l) => l.kind === 'teams');
+    if (!teams) { toast('Teams isn’t turned on in Ideas on your computer.'); return; }
+    const d = await api('api/list?id=' + encodeURIComponent(teams.id));
+    chats = (d.sections || []).flatMap((s) => s.items).filter((it) => it.messages && it.messages.length);
+  } catch (e) {
+    if (!(e instanceof Unlinked)) toast(e.message);
+    return;
+  }
+  if (!chats.length) { toast('No Teams chats with unread messages right now.'); return; }
+  openSheet('Teams Chats', (body) => {
+    const showChat = (it) => {
+      $('#sheet-title').textContent = it.title;
+      body.replaceChildren(chatPicker(it, 'Attach', '', (text, n) => {
+        attachments.push(chatNote(it, text, n));
+        renderAttachments();
+        shut($('#sheet'));
+      }));
+      if (chats.length > 1) body.append(button('link-btn center', 'Choose Another Chat', showChats));
+      body.scrollTop = 0;
+    };
+    const showChats = () => {
+      $('#sheet-title').textContent = 'Teams Chats';
+      const rows = el('div', 'stack chats');
+      for (const it of chats) {
+        const row = button('btn', undefined, () => showChat(it));
+        row.append(el('b', '', it.title), el('span', '', `${it.messages.length} message${it.messages.length === 1 ? '' : 's'}`));
+        rows.append(row);
+      }
+      body.replaceChildren(rows);
+    };
+    if (chats.length === 1) showChat(chats[0]); else showChats();
+  });
+}
+
 function openItem(it, kind) {
   const d = listData && visible('listv') ? listData : null;
   const wallet = kind === 'wallet';
@@ -783,15 +893,7 @@ function openItem(it, kind) {
                    it.unread ? `${it.unread} unread` : ''].filter(Boolean);
     if (facts.length) body.append(el('div', 'facts', facts.join(', ')));
     if (it.messages && it.messages.length) {
-      const thread = el('div', 'thread');
-      for (const m of it.messages) {
-        const b = el('div', 'm');
-        b.append(el('span', 'who', [m.from, m.time ? dayText(m.time) : ''].filter(Boolean).join(', ')));
-        if (m.quote) b.append(el('span', 'quote', m.quote));
-        b.append(m.text);
-        thread.append(b);
-      }
-      body.append(thread);
+      body.append(chatPicker(it, 'Send', 'to an Agent', (text, n) => sendChatTo(it, text, n)));
     } else {
       notes = el('textarea', 'notes-input');
       notes.value = it.notes || ''; notes.placeholder = 'Notes';

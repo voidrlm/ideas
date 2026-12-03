@@ -28,7 +28,7 @@ let current = null;            // the agent session on screen: {id, ...}
 let chatMode = 'chat';         // 'chat' (the conversation) or 'screen' (the terminal as it is)
 let wantScreen = false;        // you asked for the terminal, so don't switch back to the chat by itself
 let msgs = [], lastN = 0, pending = [], openSteps = new Set(), chatState = '';
-let attachments = [];          // images to go with the next message: {b64, url}
+let attachments = [];          // to go with the next message: images {b64, url}, text {note, label, sub, text}
 let screenHash = '', probe = 0;
 let lastStates = {};           // id -> state, to notice an agent finishing
 let agentsTimer = null, chatTimer = null, fastUntil = 0, linkTimer = null;
@@ -1264,12 +1264,19 @@ function renderAttachments() {
   const box = $('#attached');
   box.replaceChildren();
   attachments.forEach((a, i) => {
-    const t = el('div', 'thumb'), img = el('img');
-    img.src = a.url; img.alt = '';
-    t.append(img, button('x', '✕', () => { URL.revokeObjectURL(a.url); attachments.splice(i, 1); renderAttachments(); }));
+    const t = el('div', 'thumb' + (a.note ? ' words' : ''));
+    if (a.note) {
+      t.append(icon('chat'), el('b', '', a.label), el('span', '', a.sub));
+    } else {
+      const img = el('img');
+      img.src = a.url; img.alt = '';
+      t.append(img);
+    }
+    t.append(button('x', '✕', () => { if (a.url) URL.revokeObjectURL(a.url); attachments.splice(i, 1); renderAttachments(); }));
     box.append(t);
   });
   box.hidden = !attachments.length;
+  $('#prompt').placeholder = attachments.some((a) => a.note) ? 'What should it do with this?' : 'Message';
 }
 
 function clearAttachments() {
@@ -1279,7 +1286,7 @@ function clearAttachments() {
 
 async function attach(files) {
   for (const f of files) {
-    if (attachments.length >= 6) { toast('Six images at a time'); break; }
+    if (attachments.filter((a) => !a.note).length >= 6) { toast('Six images at a time'); break; }
     try {
       attachments.push(await shrinkImage(f));
       renderAttachments();
@@ -1290,9 +1297,11 @@ async function attach(files) {
 async function sendMessage() {
   if (!current) return;
   const prompt = $('#prompt');
-  const text = prompt.value, images = attachments;
+  const typed = prompt.value, all = attachments, images = all.filter((a) => !a.note), notes = all.filter((a) => a.note);
+  const text = [typed.trim() ? typed : '', ...notes.map((n) => n.text)].filter(Boolean).join('\n\n');     // what's attached as text goes under what you typed
   if (!text.trim() && !images.length) { if (chatMode === 'screen') sendKey('enter'); return; }
-  const mine = { text: text.trim(), urls: images.map((a) => a.url), fresh: true };
+  const mine = { text: [typed.trim(), ...notes.map((n) => `${n.label}: ${n.sub}`)].filter(Boolean).join('\n'),
+                 urls: images.map((a) => a.url), fresh: true };
   $('#send-btn').disabled = true;
   if (chatMode === 'chat') { pending.push(mine); renderMessages(); }
   prompt.value = '';
@@ -1312,8 +1321,8 @@ async function sendMessage() {
   } catch (e) {
     pending = pending.filter((p) => p !== mine);
     renderMessages();
-    if (!prompt.value) { prompt.value = text; growPrompt(); }
-    attachments = images.concat(attachments);
+    if (!prompt.value) { prompt.value = typed; growPrompt(); }
+    attachments = all.concat(attachments);
     renderAttachments();
     if (!(e instanceof Unlinked)) toast(e.message);
   }
@@ -1339,11 +1348,19 @@ function growPrompt() {
 
 // ---------------------------------------------------------------- starting an agent
 
-function openNew() {
+// What a place to start in is called: a list linked to a folder goes by the folder's name too ("bcloud,
+// the Teams list"), so it can be found by either.
+function projectName(p) {
+  const folder = (p.where || '').split('/').pop();
+  if (!p.where) return p.name;
+  return folder.toLowerCase() === p.name.toLowerCase() ? p.name : `${folder}, the ${p.name} list`;
+}
+
+function openNew(prompt) {
   const d = agentsData;
   if (!d) return;
   const proj = $('#new-project'), agent = $('#new-agent');
-  proj.replaceChildren(...d.projects.map((p) => new Option(p.name, p.id)));
+  proj.replaceChildren(...d.projects.map((p) => new Option(projectName(p), p.id)));
   agent.replaceChildren(...d.agents.map((a) => new Option(a.name, a.id)));
   const lastProj = store('ideas-remote-project'), lastAgent = store('ideas-remote-agent');
   if (lastProj && d.projects.some((p) => p.id === lastProj)) proj.value = lastProj;
@@ -1353,7 +1370,7 @@ function openNew() {
   else if (!d.agents.length) hint = 'Neither Claude Code nor Codex is installed on your computer.';
   $('#new-hint').textContent = hint;
   $('#new-start').disabled = !!hint;
-  $('#new-prompt').value = '';
+  $('#new-prompt').value = typeof prompt === 'string' ? prompt : '';
   $('#new-dialog').showModal();
 }
 
@@ -1458,7 +1475,11 @@ function wire() {
     const on = $('#keys-btn').classList.toggle('on');
     $('#keys').hidden = !on && chatMode !== 'screen';
   });
-  $('#attach-btn').addEventListener('click', () => $('#attach-file').click());
+  $('#attach-btn').addEventListener('click', () => {
+    const pick = () => $('#attach-file').click();
+    if (homeData && !homeData.lists.some((l) => l.kind === 'teams')) pick();      // no Teams in Ideas: images only
+    else menu([['Photo or Image', pick], ['Messages from a Teams Chat', attachTeams]]);
+  });
   $('#attach-file').addEventListener('change', (ev) => { attach(imageFiles(ev.target.files)); ev.target.value = ''; });
   const prompt = $('#prompt');
   prompt.addEventListener('input', growPrompt);
