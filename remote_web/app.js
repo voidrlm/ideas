@@ -9,7 +9,7 @@ const LINK_STORE = 'ideas-remote-link';     // a link in progress: {id, secret},
 const KEY_STORE = 'ideas-remote-key';       // this phone's key, once linked
 const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex', openrouter: 'OpenRouter', opencode: 'OpenCode', shell: 'Shell' };
 const AGENT_LETTER = { claude: 'C', codex: 'X', openrouter: 'R', opencode: 'O', shell: '$' };
-const STATE_TEXT = { working: 'Working', asking: 'Needs you', idle: 'Your turn', ended: 'Ended', outside: 'Not in tmux' };
+const STATE_TEXT = { working: 'Working', asking: 'Needs you', idle: 'Your turn', ended: 'Ended', outside: 'In a window' };
 
 function store(name, value, where = localStorage) {
   try {
@@ -227,13 +227,31 @@ function renderList(data) {
     body.append(top);
     const meta = [AGENT_NAMES[s.agent] || s.agent];
     if (s.created) meta.push(ago(s.created));
-    if (!s.control) meta.push('started in a plain terminal, so it can only be listed');
+    if (!s.control) meta.push(s.resumable ? 'in a terminal window · tap to continue it here'
+                                          : 'started in a plain terminal, so it can only be listed');
     body.append(el('div', 'card-meta', meta.join(' · ')));
     if (s.last) body.append(el('div', 'card-last', s.last));
     card.append(badge, body);
     if (s.control) card.addEventListener('click', () => openSession(s));
-    else card.addEventListener('click', () => toast('Start agents from Ideas (with Remote Access on) or inside tmux to reach them from here.'));
+    else if (s.resumable) card.addEventListener('click', () => takeOver(s));
+    else card.addEventListener('click', () => toast('This Claude Code is too old to move. Close it in its terminal and start it again: from then on you can reach it here.'));
     box.append(card);
+  }
+}
+
+// A Claude Code session in a plain terminal window: close it there and continue the same conversation where
+// this phone can reach it (and in a new window on the computer too).
+async function takeOver(s) {
+  if (!confirm(`Continue “${s.name}” here?\n\nIt closes in its terminal window on your computer and opens again, ` +
+               'same conversation, in a new window there that this phone can reach. Anything it was doing right now stops.')) return;
+  toast('Moving it…');
+  const width = Math.max(40, Math.min(120, Math.floor((window.innerWidth - 20) / 6.3)));
+  try {
+    const j = await api('api/takeover', { id: s.id, cols: width });
+    if (j.id) openSession({ id: j.id, agent: 'claude', name: s.name, folder: s.folder, state: 'working', ours: true, control: true });
+    else refreshList();
+  } catch (e) {
+    if (!(e instanceof Unlinked)) toast(e.message);
   }
 }
 

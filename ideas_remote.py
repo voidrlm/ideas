@@ -590,7 +590,8 @@ def list_sessions():
         folder = _cwd(pid)
         found.append({"id": f"pid:{pid}", "agent": agent, "session": "", "control": False, "ours": False,
                       "name": os.path.basename(folder.rstrip(os.sep)) or folder, "folder": folder, "ended": False,
-                      "created": 0, "activity": 0, "attached": True, "cols": 0, "rows": 0})
+                      "created": 0, "activity": 0, "attached": True, "cols": 0, "rows": 0,
+                      "resumable": agent == "claude" and bool(claude_conversation(pid))})
     found.sort(key=lambda s: (not s["control"], s["ended"], -(s["created"] or 0)))
     return found
 
@@ -648,7 +649,8 @@ def _last_line(text):
 
 
 def _public(s):
-    return {k: s[k] for k in ("id", "agent", "name", "folder", "control", "ours", "ended", "created", "attached")}
+    return {k: s.get(k) for k in ("id", "agent", "name", "folder", "control", "ours", "ended", "created", "attached",
+                                  "resumable")}
 
 
 KEYS = {"enter": "Enter", "esc": "Escape", "up": "Up", "down": "Down", "left": "Left", "right": "Right",
@@ -737,6 +739,122 @@ def start_session(data_file, project_id, agent, prompt, cols=None):
     time.sleep(0.3)
     pane = _tmux(SOCKET, ["display-message", "-p", "-t", name, "#{pane_id}"]).stdout.strip()
     return f"{SOCKET}:{pane}" if pane else None
+
+
+# -- Claude Code started in a plain terminal: move it where the phone can reach it
+
+def claude_conversation(pid):
+    """(conversation id, folder) of the Claude Code running as `pid`, from the file Claude Code keeps for each
+    running session (~/.claude/sessions/<pid>.json), or None (older Claude Code doesn't write one)."""
+    path = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "sessions",
+                        f"{int(pid)}.json")
+    d = _read_json(path)
+    sid = d.get("sessionId") or ""
+    if d.get("pid") != int(pid) or not re.fullmatch(r"[0-9a-fA-F-]{8,64}", sid):
+        return None
+    return sid, d.get("cwd") or _cwd(int(pid))
+
+
+def _open_window(session):
+    """Show a session of Ideas' tmux in a terminal window on this computer too (best effort)."""
+    term = next(((shutil.which(t), args) for t, args in agents_mod.TERMINALS if shutil.which(t)), None)
+    if not term:
+        return
+    env = {k: v for k, v in os.environ.items() if k != "TMUX"}
+    with contextlib.suppress(OSError):
+        subprocess.Popen([term[0], *term[1], tmux_program(), "-L", SOCKET, "attach-session", "-t", session],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, env=env)
+
+
+def move_to_tmux(session_id, cols=None):
+    """A Claude Code session in a plain terminal, continued where the phone can reach it: it's closed there
+    (its conversation is saved as it goes) and reopened with `claude --resume`, in Ideas' tmux, in a new
+    window on this computer as well.  Returns the new session's id."""
+    s = next((s for s in list_sessions() if s["id"] == session_id), None)
+    if not s or s["control"] or s["agent"] != "claude" or not session_id.startswith("pid:"):
+        raise Problem("That session isn't one that can move")
+    pid = int(session_id[4:])
+    conv = claude_conversation(pid)
+    if not conv:
+        raise Problem("This Claude Code is too old to say which conversation it is. Close it in its terminal "
+                      "and start it again: from then on your phone can reach it.")
+    sid, folder = conv
+    program = launchers().get("claude")
+    if not program:
+        raise Problem("Claude Code isn't installed on this computer")
+    os.kill(pid, signal.SIGTERM)
+    for _ in range(80):                         # up to 8 s for it to save and quit
+        if not _alive(pid):
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(pid, signal.SIGKILL)
+        time.sleep(0.3)
+    cols = max(40, min(int(cols or 100), 220))
+    cmd = tmux_new_session("claude", folder, detached=True, size=(cols, 50))
+    cmd += ["bash", "-lc", agents_mod.TERMINAL_SCRIPT, "ideas-claude", folder, "", "-", program, "--resume", sid]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=15, cwd=folder)
+    if r.returncode:
+        raise Problem((r.stderr.strip().splitlines() or ["tmux couldn't start it"])[-1])
+    name = cmd[cmd.index("-s") + 1]
+    time.sleep(0.3)
+    _open_window(name)
+    pane = _tmux(SOCKET, ["display-message", "-p", "-t", name, "#{pane_id}"]).stdout.strip()
+    return f"{SOCKET}:{pane}" if pane else None
+
+
+# -- Claude Code you start in any terminal runs in Ideas' tmux from then on (a shell function)
+
+HOOK = os.path.join(REMOTE_DIR, "claude-in-tmux.sh")
+RC_FILES = (".bashrc", ".zshrc")
+
+
+def _hook_text():
+    conf = ensure_tmux_conf()
+    return f"""# Ideas Remote Access: Claude Code you start in a terminal runs inside Ideas' own tmux (tmux -L ideas),
+# so your phone can reach it.  It looks the same; closing the window leaves it running, and
+# `tmux -L ideas attach` brings it back.  Turn it off in Ideas → Remote Access.
+claude() {{
+  if [ -n "$TMUX" ] || [ ! -t 0 ] || [ ! -t 1 ] || ! command -v tmux >/dev/null 2>&1; then
+    command claude "$@"; return
+  fi
+  local bin name
+  bin=$( (unset -f claude; command -v claude) ) || {{ command claude "$@"; return; }}
+  name="claude-$(basename "$PWD" | tr -c 'A-Za-z0-9_-' '-' | cut -c1-28)$(printf '%04x' $RANDOM)"
+  env -u TMUX tmux -L {SOCKET} -f '{conf}' new-session -s "$name" -c "$PWD" -e "PATH=$PATH" "$bin" "$@"
+}}
+"""
+
+
+def terminal_hook_on():
+    return os.path.exists(HOOK)
+
+
+def set_terminal_hook(on):
+    """Turn on or off: `claude` typed in a terminal starts inside Ideas' tmux.  The first time, one line is
+    added to ~/.bashrc (and ~/.zshrc if you have one) that loads HOOK if it's there; off removes HOOK."""
+    if not on:
+        with contextlib.suppress(OSError):
+            os.remove(HOOK)
+        return
+    os.makedirs(REMOTE_DIR, mode=0o700, exist_ok=True)
+    with open(HOOK, "w") as f:
+        f.write(_hook_text())
+    line = f'[ -f "{HOOK}" ] && . "{HOOK}"  # Ideas Remote Access: Claude in any terminal'
+    home = os.path.expanduser("~")
+    for name in RC_FILES:
+        rc = os.path.join(home, name)
+        if name != ".bashrc" and not os.path.exists(rc):
+            continue
+        try:
+            with open(rc) as f:
+                text = f.read()
+        except FileNotFoundError:
+            text = ""
+        if HOOK not in text:
+            with open(rc, "a") as f:
+                f.write(("" if not text or text.endswith("\n") else "\n") + line + "\n")
 
 
 # --------------------------------------------------------------------------- the web server
@@ -982,6 +1100,10 @@ def make_handler(data_file, devs):
                                         str(body.get("prompt") or ""), body.get("cols"))
                     audit(dev, self.ip, "started", f"{body.get('agent')} in {body.get('project')}: "
                                                    f"{body.get('prompt') or ''}")
+                    self._send(200, {"ok": True, "id": sid})
+                elif path == "/api/takeover":       # a Claude Code in a plain terminal: continue it here
+                    sid = move_to_tmux(str(body.get("id")), body.get("cols"))
+                    audit(dev, self.ip, "moved to the phone", str(body.get("id")))
                     self._send(200, {"ok": True, "id": sid})
                 elif path == "/api/end":
                     end_session(str(body.get("id")))

@@ -3182,6 +3182,11 @@ class RemoteDialog(Adw.Dialog):
         self.cf_row.add_suffix(self.cf_btn)
         g.add(self.cf_row)
         self.cf_busy = None             # what the one-click setup is doing, while it runs
+        self.hook_row = Adw.SwitchRow(title="Claude in Any Terminal", active=remote.terminal_hook_on(),
+                                      subtitle="Claude Code you start in a terminal can be reached from your phone "
+                                               "(it runs inside tmux; new terminal windows)")
+        self.hook_row.connect("notify::active", self._on_hook)
+        g.add(self.hook_row)
         self.status_row = Adw.ActionRow(title="Off", subtitle_selectable=True)
         self.status_icon = Gtk.Image(icon_name="network-offline-symbolic")
         self.status_row.add_prefix(self.status_icon)
@@ -3249,6 +3254,15 @@ class RemoteDialog(Adw.Dialog):
         self.app.sync_remote(done=self._tick)
         self._tick()
 
+    def _on_hook(self, row, _p):
+        if row.get_active() == remote.terminal_hook_on():
+            return
+        try:
+            remote.set_terminal_hook(row.get_active())
+        except OSError as e:
+            self.toasts.add_toast(Adw.Toast(title=f"Couldn't change it: {e}"))
+            row.set_active(remote.terminal_hook_on())
+
     def _set_up_cloudflare(self, *_):
         """One click: sign in to Cloudflare in the browser if needed, deploy your own Worker, connect."""
         if self.cf_busy:
@@ -3272,6 +3286,8 @@ class RemoteDialog(Adw.Dialog):
             else:
                 self._drop_code()
                 self.app.sync_remote(restart=True, done=self._tick)
+                if not remote.terminal_hook_on():
+                    self.hook_row.set_active(True)          # so the Claude you start yourself is reachable too
                 self.toasts.add_toast(Adw.Toast(title="Cloudflare is set up", timeout=3))
             self._tick()
         in_background(lambda: remote.cloudflare_setup(progress), finished)
@@ -3364,9 +3380,9 @@ class RemoteDialog(Adw.Dialog):
             notes.append("Install tmux to reach your agents: Remote Access runs the agents Ideas opens inside tmux "
                          "(sudo dnf install tmux, or sudo apt install tmux).")
         elif on:
-            notes.append("The agents Ideas opens now run inside tmux, so your phone can see them, and closing their "
-                         "window leaves them working. Bring one back with “tmux -L ideas attach”. Agents started in "
-                         "a plain terminal can only be listed.")
+            notes.append("Agents run inside tmux so your phone can see them, and closing their window leaves them "
+                         "working: bring one back with “tmux -L ideas attach”. A Claude Code session already open in "
+                         "a plain terminal window can be moved to your phone from the phone (tap it).")
         self.reach_note.set_label(st["note"] if on else "")
         self.reach_note.set_visible(bool(on and st["note"]))
         self.note.set_label(" ".join(notes))
