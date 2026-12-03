@@ -375,7 +375,7 @@ function back() {
   let how = 'pop';
   if (currentView === 'listv' && to === 'home') {
     $('#home').hidden = false;
-    const folder = [...document.querySelectorAll('#drawer .folder')].find((f) => f.dataset.id === listId);
+    const folder = [...document.querySelectorAll('#drawer .mate')].find((f) => f.dataset.id === listId);
     if (placeFrom(folder, 'listv')) how = 'close';
   } else if (currentView === 'chat' && to === 'agents' && was) {
     $('#agents').hidden = false;
@@ -621,8 +621,18 @@ function plain(text) {
 }
 
 // Your agents are a crew: each one a tile in a colour of its own, with a pair of eyes that show what it's
-// doing.  They read along while it works, look up at you when it needs you, blink when it's your turn,
-// and are shut when it can only be listed.  The last tile is empty: start another.
+// doing.  They're open and reading along only while it works (and look up at you when it needs you);
+// the rest of the time they're shut.  The last tile is empty: start another.
+function eyes() {
+  const face = el('span', 'face');
+  for (let n = 0; n < 2; n++) {
+    const eye = el('span', 'eye');
+    eye.append(el('b'));
+    face.append(eye);
+  }
+  return face;
+}
+
 const CREW = ['#3584e4', '#2ec27e', '#ff7800', '#9141ac', '#e01b24', '#e5a50a', '#0f9aa8', '#d6417e'];
 
 function crewColour(id) {
@@ -646,17 +656,15 @@ function renderAgents(data) {
     if (s.state === 'asking') asking++;
     if (s.state === 'working') working++;
     const colour = crewColour(s.id);
-    const mate = button('mate ' + state + (state !== 'off' && pale(colour) ? ' pale' : ''));
+    const mate = button('mate ' + state + (state !== 'off' && pale(colour) ? ' pale' : '') +
+                        (state === 'working' || state === 'asking' ? '' : ' shut'));
     mate.dataset.id = s.id;
     mate.style.setProperty('--c', colour);
     mate.style.setProperty('--i', i++);
-    const top = el('span', 'mate-top'), face = el('span', 'face');
-    for (let n = 0; n < 2; n++) {
-      const eye = el('span', 'eye');
-      eye.append(el('b'));
-      face.append(eye);
-    }
-    top.append(face, el('span', 'mood', reach ? STATE_TEXT[s.state] || s.state : s.resumable ? 'In a window' : 'Listed only'));
+    const top = el('span', 'mate-top');
+    top.append(eyes());          // the eyes say whether it's working; only the rest needs words
+    if (state === 'asking') top.append(el('span', 'mood', 'Needs you'));
+    else if (state === 'off') top.append(el('span', 'mood', s.resumable ? 'In a window' : 'Listed only'));
     const title = s.title || (s.chat ? 'New chat' : s.name || s.folder);
     mate.append(top, el('b', 'mate-title', title));
     if (state === 'asking' && s.last) mate.append(el('span', 'mate-say', plain(s.last)));

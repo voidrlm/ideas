@@ -247,67 +247,51 @@ function pale(hex) {
   return 0.2126 * lin(n >> 16) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255) > 0.3;
 }
 
-// What a folder says under its name: the next thing in the list, and how much more there is.
-function folderWords(l) {
-  if (l.kind === 'wallet') {
-    if (l.locked) return ['Locked', ''];
-    return ['Left this month', l.spent ? `${money(l.spent)} spent` : ''];
-  }
-  const more = [];
-  if (l.peek_due) more.push((overdue(l.peek_due) ? 'Overdue, ' : 'Due ') + dayText(l.peek_due));
-  if (l.count > 1) more.push(`${more.length ? 'and ' : '+'}${l.count - 1} more`);
-  if (l.packages) more.push(`${l.packages} package${l.packages === 1 ? '' : 's'} on the way`);
-  return [l.peek || (l.packages ? 'Nothing to buy' : 'Nothing to do'), more.join(', ')];
+// What a list's tile says under its name: the next thing in it, or what else is going on there.
+function listWords(l) {
+  if (l.kind === 'wallet') return l.locked ? 'Locked' : l.spent ? `Left, ${money(l.spent)} spent` : 'Left this month';
+  if (l.peek) return l.peek + (l.peek_due ? (overdue(l.peek_due) ? ', overdue' : ', due ' + dayText(l.peek_due)) : '');
+  if (l.packages) return `${l.packages} package${l.packages === 1 ? '' : 's'} on the way`;
+  return l.kind === 'shopping' ? 'Nothing to buy' : 'Nothing to do';
 }
 
-// Your lists are a drawer of folders, each in its own colour, with its name on a tab.  The tabs step
-// across like the dividers in a file, and each folder shows the next thing in it.
+// Your lists are tiles like the agents, each in its own colour (no eyes: those are for agents): its sign
+// and how many are in it, its name, and the next thing.  The last tile is a new list.
 function renderHome(d) {
   const box = $('#drawer');
   const frag = document.createDocumentFragment();
-  let before = '', total = 0;
+  let total = 0;
   d.lists.forEach((l, i) => {
-    const f = button('folder s' + (i % 3) + (pale(l.color) ? ' pale' : '') + (l.peek || l.kind === 'wallet' ? '' : ' bare'),
-      undefined, () => openList(l.id, l.name, l.color, f));
-    f.dataset.id = l.id;
-    f.style.setProperty('--c', l.color);
-    if (before) f.style.setProperty('--p', before); else f.classList.add('first');
-    f.style.setProperty('--i', i);
-    const tab = el('span', 'ftab'), body = el('span', 'body'), words = el('span', 'words'), [say, more] = folderWords(l);
-    if (l.kind) tab.append(icon(KIND_ICON[l.kind] || 'lists'));
-    tab.append(el('span', 'ftab-name', l.name));
-    words.append(el('b', '', say));
-    if (more) words.append(el('small', '', more));
-    body.append(words);
-    if (l.kind === 'wallet') {
+    const wallet = l.kind === 'wallet';
+    const t = button('mate list' + (pale(l.color) ? ' pale' : ''), undefined, () => openList(l.id, l.name, l.color, t));
+    t.dataset.id = l.id;
+    t.style.setProperty('--c', l.color);
+    t.style.setProperty('--i', i);
+    const top = el('span', 'mate-top'), name = el('b', 'mate-name');
+    top.append(icon(KIND_ICON[l.kind] || 'lists', 'sign'));
+    if (wallet) {
       const v = el('span', 'num small');
       if (l.locked) v.append(icon('lock')); else v.textContent = money(l.balance || 0);
-      body.append(v);
+      top.append(v);
     } else if (l.count) {
-      body.append(el('span', 'num', String(l.count)));
+      top.append(el('span', 'num', String(l.count)));
     }
-    f.append(tab, body);
-    frag.append(f);
-    before = l.color;
+    name.append(el('span', '', l.name));
+    t.append(top, name, el('span', 'mate-where', listWords(l)));
+    frag.append(t);
     total += l.count;
   });
-  // The last one is empty and waiting: a new list.
-  const blank = button('folder ghost s' + (d.lists.length % 3), undefined, newList);
-  if (before) blank.style.setProperty('--p', before); else blank.classList.add('first');
+  const blank = button('mate list ghost', undefined, newList);
   blank.style.setProperty('--i', d.lists.length);
-  const tab = el('span', 'ftab'), body = el('span', 'body'), words = el('span', 'words');
-  tab.append(icon('plus'), el('span', 'ftab-name', 'New list'));
-  words.append(el('small', '', 'A folder for anything: errands, a trip, a project.'));
-  body.append(words);
-  blank.append(tab, body);
+  blank.append(icon('plus'), el('b', 'mate-title', 'New list'));
   frag.append(blank);
   box.replaceChildren(frag);
   const today = new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
   $('#home-host').textContent = total ? `${today}, ${total} to do` : `${today}, nothing to do`;
-  if (!homeDrawn) {
+  if (!homeDrawn) {              // the first time, they arrive one after another
     homeDrawn = true;
-    box.classList.add('filing');
-    setTimeout(() => box.classList.remove('filing'), 1500);
+    box.classList.add('stagger');
+    setTimeout(() => box.classList.remove('stagger'), 1200);
   }
 }
 
@@ -339,7 +323,7 @@ async function newList() {
 
 // ---------------------------------------------------------------- one list
 
-// How far from the top and bottom of the screen a folder (or an agent's slip) sits: where the screen
+// Where on the screen a tile (a list's, or an agent's) sits: where the screen
 // it opens into grows from, and shrinks back to.
 function placeFrom(folder, view) {
   const v = $('#' + view);

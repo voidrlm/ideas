@@ -3248,6 +3248,7 @@ class RemoteDialog(Adw.Dialog):
         self.requests_group.add(self.requests_list)
         body.append(self.requests_group)
         self._requests_shown = None
+        self._asking = {}           # request id -> the "Link This Phone?" question that's up for it
 
         self.devices_group = Adw.PreferencesGroup(title="Linked Devices")
         unlink_all = Gtk.Button(label="Unlink All", css_classes=["flat", "destructive-action"],
@@ -3466,6 +3467,7 @@ class RemoteDialog(Adw.Dialog):
         except OSError:
             reqs = []
         reqs = [r for r in reqs if r["status"] in ("pending", "approved")]
+        self._ask_about(reqs)
         shown = [(r["id"], r["status"]) for r in reqs]
         self.requests_group.set_visible(bool(reqs))
         if shown == self._requests_shown:
@@ -3487,6 +3489,35 @@ class RemoteDialog(Adw.Dialog):
                 row = Adw.ActionRow(title=r["name"], subtitle="Allowed · opening on the phone…")
                 row.add_prefix(Gtk.Image(icon_name="emblem-ok-symbolic"))
             self.requests_list.append(row)
+
+    def _ask_about(self, reqs):
+        """A phone that scanned the code is waiting: ask about it out loud, over everything in this dialog
+        (the row under Asking to Link is easy to miss, further down)."""
+        waiting = {r["id"]: r for r in reqs if r["status"] == "pending"}
+        for rid in [rid for rid in self._asking if rid not in waiting]:     # answered, or it ran out
+            d = self._asking.pop(rid)
+            if d is not None:
+                d.force_close()
+        for rid, r in waiting.items():
+            if rid in self._asking:
+                continue
+            d = Adw.AlertDialog(
+                heading="Link This Phone?",
+                body=f"“{r['name']}” scanned the code and is asking to link"
+                     f"{' from ' + r['ip'] if r['ip'] else ''}. It will be able to see your lists and type into "
+                     "your agents. Allow only a phone you're holding right now.")
+            d.add_response("deny", "Deny")
+            d.add_response("allow", "Allow")
+            d.set_response_appearance("allow", Adw.ResponseAppearance.SUGGESTED)
+            d.set_close_response("later")       # Esc: decide later, with the row under Asking to Link
+
+            def answered(_d, response, rid=rid):
+                self._asking[rid] = None        # asked once: not again while this dialog is open
+                if response in ("allow", "deny"):
+                    self._answer(rid, response == "allow")
+            d.connect("response", answered)
+            self._asking[rid] = d
+            d.present(self)
 
     def _answer(self, rid, allow):
         try:

@@ -67,6 +67,7 @@ h1, h2, p { margin: 0; }
 .view {
   position: fixed; left: 0; right: 0; top: var(--vvt); height: var(--vvh);
   display: flex; flex-direction: column; background: var(--bg); z-index: 1;
+  padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right);     /* on its side: clear of the notch */
 }
 .scroll {
   flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden;
@@ -129,6 +130,14 @@ h1, h2, p { margin: 0; }
 .icon-btn.back .ic { width: 27px; height: 27px; stroke-width: 2.4; }
 .icon-btn.spin .ic { animation: spin 0.9s linear infinite; }
 
+/* The two tabs' screens: one row at the top, the screen's name with its buttons beside it; it stays put
+   while the rest scrolls.  (The big name under the bar is for the screens you open, like a list.) */
+.view.root > .bar { padding-left: 14px; padding-bottom: 2px; }
+.view.root > .bar .fade-title { opacity: 1; transform: none; text-align: left; font: 800 34px/1.15 var(--display); letter-spacing: -0.022em; }
+.view.root .hero { padding-top: 0; }
+.view.root .hero h1 { display: none; }
+.view.root .hero .sub { margin-top: 0; }
+
 .hero { padding: 2px 20px 12px; }
 .hero h1 { font: 800 35px/1.1 var(--display); letter-spacing: -0.022em; overflow-wrap: anywhere; }
 .hero .sub { margin-top: 3px; font-size: 14.5px; }
@@ -186,62 +195,24 @@ h1, h2, p { margin: 0; }
 
 /* ------------------------------------------------------------------ lists */
 
-/* Your lists: a drawer of folders.  Each folder is one flat colour, its own from Ideas, with its name on a
-   tab; the tabs step across like the dividers in a file.  What's written on a folder is white, or dark
-   on the pale colours.  --c: the folder's colour, --p: the colour of the folder behind it. */
-.folder, #listv { --fill: var(--c, var(--accent)); --on: #fff; --on-soft: rgba(255, 255, 255, 0.76); }
-.folder.pale, #listv.pale { --on: #1d1604; --on-soft: rgba(29, 22, 4, 0.66); }
-.folder { --back: var(--p); }
+/* Your lists are tiles like the agents' (.mate, under "agents"), each one flat colour, its own from Ideas.
+   A list's tile is shorter and has no eyes: its sign and how many, its name, the next thing in it. */
+#listv { --fill: var(--c, var(--accent)); --on: #fff; --on-soft: rgba(255, 255, 255, 0.76); }
+#listv.pale { --on: #1d1604; --on-soft: rgba(29, 22, 4, 0.66); }
 @media (prefers-color-scheme: dark) {
-  .folder, #listv { --fill: color-mix(in oklab, var(--c, var(--accent)) 86%, #000); }
-  .folder { --back: color-mix(in oklab, var(--p) 86%, #000); }
-  .folder.ghost { --fill: var(--surface); }
+  #listv { --fill: color-mix(in oklab, var(--c, var(--accent)) 86%, #000); }
 }
-#home > .scroll { display: flex; flex-direction: column; padding-bottom: 0; }
-#home > .scroll > * { flex: none; }
-#home > .scroll > .drawer { flex: 1 0 auto; display: flex; flex-direction: column; margin-top: 4px; }
-.folder {
-  display: block; flex: none; width: 100%; border: none; padding: 0; text-align: left; color: var(--on); position: relative;
-  background: linear-gradient(var(--back), var(--back)) top / 100% 56px no-repeat;      /* behind the tab: the folder before */
-}
-.folder.first { background: none; }
-.folder .ftab {
-  position: relative; z-index: 1; display: flex; align-items: center; gap: 7px; width: fit-content; max-width: calc(100% - 80px);
-  height: 31px; margin-left: 36px; padding: 2px 14px 0; border-radius: 13px 13px 0 0; background: var(--fill);
-  box-shadow: 0 -9px 16px -11px rgba(0, 0, 0, 0.4); font: 700 15px/1 var(--display); transition: transform 0.28s var(--pop);
-}
-.folder.s1 .ftab { margin-left: auto; margin-right: auto; }
-.folder.s2 .ftab { margin-left: auto; margin-right: 36px; }
-/* where a tab meets its folder, it curves out into it */
-.folder .ftab::before, .folder .ftab::after { content: ""; position: absolute; bottom: 0; width: 12px; height: 12px; }
-.folder .ftab::before { right: 100%; background: radial-gradient(circle at 0 0, transparent 11.4px, var(--fill) 12px); }
-.folder .ftab::after { left: 100%; background: radial-gradient(circle at 100% 0, transparent 11.4px, var(--fill) 12px); }
-.folder .ftab .ic { width: 15px; height: 15px; stroke-width: 2.3; }
-.ftab-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-bottom: 1px; }
-.folder .body {
-  position: relative; display: flex; align-items: center; gap: 12px; min-height: 50px; padding: 9px 20px 11px 22px;
-  background: var(--fill); border-radius: 20px 20px 0 0; box-shadow: 0 -10px 22px -13px rgba(0, 0, 0, 0.45);
-  transition: transform 0.28s var(--pop);
-}
-.folder .body::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 12px; background: var(--fill); }
-.folder:active .ftab, .folder:active .body { transform: translateY(-7px); }      /* pressed: it lifts out of the drawer */
-/* one line: the next thing in the list, then (quieter, and first to be cut short) how much more there is */
-.folder .words { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 9px; }
-.folder .words b { flex: 0 1 auto; min-width: 0; font-weight: 600; font-size: 16.5px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.folder.bare .words b { font-weight: 500; color: var(--on-soft); }
-.folder .words small { flex: 0 10000 auto; min-width: 0; font-size: 13.5px; line-height: 1.3; color: var(--on-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.folder .num { flex: none; font: 800 27px/1 var(--display); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-.folder .num.small { font-size: 19px; }
-.folder .num .ic { width: 20px; height: 20px; }
-/* the last folder is empty: a new list.  It runs to the bottom of the screen, under the tabs. */
-.folder.ghost { --fill: var(--surface); --on: var(--ink); --on-soft: var(--muted); flex: 1 0 auto; display: flex; flex-direction: column; }
-.folder.ghost .ftab { flex: none; color: var(--muted); }
-.folder.ghost .body { flex: 1; align-items: flex-start; padding-bottom: calc(env(safe-area-inset-bottom) + 118px); }
-.folder.ghost .words small { white-space: normal; flex: 1; }
-.drawer.filing .folder { animation: file-in 0.62s var(--glide) both; animation-delay: calc(var(--i, 0) * 55ms); }
-@keyframes file-in { from { transform: translateY(90px); opacity: 0; } }
+.mate.list { min-height: 0; padding: 13px 14px 13px; border-radius: 24px; }
+.mate .num { padding-top: 2px; font: 800 25px/1 var(--display); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.mate .num.small { padding-top: 6px; font-size: 17px; }
+.mate .num .ic { width: 20px; height: 20px; }
+.mate-name { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: 11px; font: 700 16.5px/1.25 var(--display); }
+.mate-name span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mate .sign { flex: none; width: 27px; height: 27px; stroke-width: 2.1; margin: 1px 0 0 -1px; }
+.mate.list .mate-where { -webkit-line-clamp: 1; margin-top: 2px; }
+.mate.list.ghost { min-height: 108px; }
 
-/* A list is its folder, opened: the folder's colour up top with the list's name on it, and under that a
+/* A list is its tile, opened: the tile's colour up top with the list's name on it, and under that a
    sheet of paper with what's in the list. */
 #listv { background: var(--fill); }
 #listv .bar { background: var(--fill); color: var(--on); }
@@ -404,9 +375,9 @@ h1, h2, p { margin: 0; }
 /* ------------------------------------------------------------------ agents */
 
 /* Agents: your crew.  Each agent is a tile in a colour of its own with a pair of eyes, and the eyes show
-   what it's doing: reading along while it works, looking up at you when it needs you, blinking when it's
-   your turn, shut when it can only be listed. */
-.crew { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 6px 16px 16px; }
+   what it's doing: open and reading along only while it works (looking up at you when it needs you),
+   shut the rest of the time. */
+.crew { display: grid; grid-template-columns: repeat(auto-fill, minmax(142px, 1fr)); gap: 12px; padding: 6px 16px 16px; }
 .mate {
   --fill: var(--c, var(--accent)); --on: #fff; --on-soft: rgba(255, 255, 255, 0.8);
   position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 162px; padding: 15px 15px 14px;
@@ -427,16 +398,20 @@ h1, h2, p { margin: 0; }
 }
 .eye b { position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: #14151a; }
 .mate.working .eye b { animation: read 2.4s ease-in-out infinite; animation-delay: var(--beat, 0s); }
-.mate.idle .eye { animation: blink 4.8s infinite; animation-delay: calc(var(--beat, 0s) - var(--i, 0) * 1.3s); }
 .mate.asking .eye { animation: perk 1.2s ease-in-out infinite; animation-delay: var(--beat, 0s); }
 .mate.asking .eye b { width: 14px; height: 14px; margin: -10px 0 0 -7px; }
 .mate.asking .mood {
   margin: -1px -3px 0 0; padding: 6px 10px; border-radius: 12px; background: var(--amber); color: #2b1c00; white-space: nowrap;
-  animation: hop 1.2s var(--pop) infinite; animation-delay: var(--beat, 0s);
+  animation: nudge 1.2s var(--pop) infinite; animation-delay: var(--beat, 0s);
 }
 .mate.off { --fill: color-mix(in srgb, var(--muted) 20%, var(--surface)); --on: var(--ink); --on-soft: var(--muted); box-shadow: none; }
-.mate.off .eye { height: 5px; border-radius: 3px; background: var(--muted); box-shadow: none; }
-.mate.off .eye b { display: none; }
+/* shut: only the line of the lid.  An agent that isn't working, a list with nothing to do. */
+.mate.shut .eye {
+  height: 12px; margin-top: 6px; background: none; box-shadow: none; overflow: visible; opacity: 0.92;
+  border-bottom: 3.5px solid var(--on); border-radius: 0 0 24px 24px / 0 0 12px 12px;
+}
+.mate.shut .eye b { display: none; }
+.mate.off.shut .eye { border-bottom-color: var(--muted); }
 .mate-title {
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
   margin-top: auto; padding-top: 16px; font: 700 16.5px/1.22 var(--display);
@@ -456,9 +431,8 @@ h1, h2, p { margin: 0; }
   0% { transform: translate(-5px, 4px); } 36% { transform: translate(5px, 4px); } 46% { transform: translate(-5px, 7px); }
   82% { transform: translate(5px, 7px); } 92%, 100% { transform: translate(-5px, 4px); }
 }
-@keyframes blink { 0%, 92%, 100% { transform: scaleY(1); } 96% { transform: scaleY(0.07); } }
 @keyframes perk { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.1); } }
-@keyframes hop { 0%, 100% { transform: translateY(0); } 40% { transform: translateY(-5px); } }
+@keyframes nudge { 0%, 100% { transform: translateY(0); } 40% { transform: translateY(-5px); } }
 @keyframes breathe { 0%, 100% { opacity: 0.2; transform: scale(0.95); } 50% { opacity: 1; transform: scale(1.03); } }
 @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.8); } }
 .view.out-close .chat-scroll, .view.out-close .screen-wrap { animation: fade-out 0.16s both; }
@@ -665,6 +639,41 @@ dialog.sheet.tall .grabber { flex: none; margin-bottom: 2px; }
 
 @media (min-width: 700px) {
   .scroll > *, .composer > * { max-width: 680px; margin-left: auto; margin-right: auto; }
+  /* the two tabs' screens use the room, with more tiles to a row; what has margins of its own keeps them */
+  .view.root > .scroll > * { max-width: 1040px; }
+  .view.root > .scroll > .search, .view.root > .scroll > .banner, .view.root > .scroll .group { width: calc(100% - 32px); }
+  .msg { max-width: 76%; } .msg.assistant { max-width: 84%; }
+}
+
+/* A phone on its side: plenty of width, very little height.  The two tabs move to the left edge and the
+   titles shrink, so nearly all of the height is the tiles. */
+@media (orientation: landscape) and (max-height: 520px) {
+  .tabbar {
+    left: calc(env(safe-area-inset-left) + 10px); top: 50%; bottom: auto; flex-direction: column; transform: translateY(-50%);
+  }
+  .tabbar.off { transform: translate(-170%, -50%); }
+  .tab, .tab-glow { width: 62px; height: 54px; }
+  .tabbar[data-on="agents"] .tab-glow { transform: translateY(54px); }
+  .view.root { padding-left: calc(env(safe-area-inset-left) + 78px); }
+  .view.root > .scroll { padding-bottom: calc(env(safe-area-inset-bottom) + 14px); }
+  .view.root > .bar .fade-title { font-size: 26px; }
+  .view.root .hero { padding-bottom: 8px; }
+  .hero h1 { font-size: 26px; }
+  /* a list: its name goes up beside the back button, so the list itself starts higher */
+  #listv .hero { padding-bottom: 10px; } #listv .hero h1 { display: none; }
+  #listv .fade-title { opacity: 1; transform: none; text-align: left; font-size: 21px; }
+  .bar { padding-top: calc(env(safe-area-inset-top) + 2px); padding-bottom: 2px; }
+  .mate { min-height: 132px; } .mate.list { min-height: 0; }
+  .chat-scroll { padding-top: 8px; }
+  .composer { padding-top: 6px; padding-bottom: calc(env(safe-area-inset-bottom) + 6px); }
+  .view.center { flex-flow: row wrap; align-content: center; gap: 10px 22px; padding: 14px 28px; }
+  .view.center .logo { width: 60px; height: 60px; }
+  .view.center h1 { font-size: 25px; }
+  .view.center > p { flex-basis: 100%; max-width: none; }
+  #pair.scanning { flex-flow: column wrap; align-content: center; justify-content: center; }
+  #pair.scanning > p { flex-basis: auto; max-width: 300px; }
+  .scanner { width: min(270px, 78vh); order: -1; height: 100%; max-height: min(270px, 78vh); }
+  .toast { bottom: calc(env(safe-area-inset-bottom) + 14px); }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; transition-duration: 0.01ms !important; }
