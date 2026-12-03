@@ -165,6 +165,11 @@ tick, edit or delete waits on the phone, marked "Not sent yet", and is sent when
 The Wallet isn't kept when it has a password, images aren't kept, and the agents need your computer.
 Unlinking the phone clears what it kept.
 
+**Commit and push, from the phone.** A list linked to a folder shows a push button at the top when a
+repository in that folder has something uncommitted or unpushed. It opens what would go (each repository,
+its branch, the files), and **Commit and Push** does what the app's own menu does: commits with a message
+written from the changes, then pushes. The phone says how it went.
+
 **Teams messages, for an agent.** In an agent's chat on the phone, the **+** button offers **Teams
 Messages**. Your computer opens Teams then (the same read-only Chrome with no window that Fetch uses, so
 nothing is marked as read) and the phone shows your recent chats, newest first, with a search box. Open

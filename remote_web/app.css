@@ -129,6 +129,22 @@ h1, h2, p { margin: 0; }
 .icon-btn .ic { width: 24px; height: 24px; }
 .icon-btn.back .ic { width: 27px; height: 27px; stroke-width: 2.4; }
 .icon-btn.spin .ic { animation: spin 0.9s linear infinite; }
+/* commit and push, in a list whose folder has something to commit or push: a dot says there is */
+#list-push { position: relative; }
+#list-push .dot { position: absolute; right: 7px; top: 7px; width: 9px; height: 9px; border-radius: 50%; background: var(--on, var(--amber)); box-shadow: 0 0 0 2px var(--fill, var(--bg)); }
+#list-push.going .dot { display: none; }
+#list-push.going .ic { animation: lift 0.9s ease-in-out infinite; }
+@keyframes lift { 0%, 100% { transform: translateY(2px); opacity: 0.55; } 50% { transform: translateY(-3px); opacity: 1; } }
+.repo { margin: 0 0 12px; padding: 11px 13px; border-radius: 15px; background: var(--field); }
+.repo-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+.repo-head b { font-size: 16px; min-width: 0; overflow-wrap: anywhere; }
+.repo-head span { flex: none; font-size: 13px; color: var(--muted); }
+.repo-file { display: flex; gap: 9px; padding: 3px 0; font: 13px/1.35 var(--mono); }
+.repo-file .code { flex: none; width: 20px; color: var(--amber-ink); font-weight: 700; }
+.repo-file .code.new { color: var(--good); } .repo-file .code.gone { color: var(--danger); }
+.repo-file .path { min-width: 0; overflow-wrap: anywhere; }
+.repo-file.more { color: var(--muted); font-family: inherit; padding-left: 29px; }
+.repo + .btn { margin-top: 16px; }
 
 /* The two tabs' screens: one row at the top, the screen's name with its buttons beside it; it stays put
    while the rest scrolls.  (The big name under the bar is for the screens you open, like a list.) */

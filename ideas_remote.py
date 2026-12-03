@@ -1439,6 +1439,8 @@ def make_handler(data_file, devs, teams=None):
                     res = app.op(dev["id"], name, body)
                     if name == "send":
                         audit(dev, self.ip, "sent a to-do to an agent", f"{body.get('agent')}: {body.get('id')}")
+                    elif name == "push":
+                        audit(dev, self.ip, "committed and pushed a list's folder", str(body.get("id")))
                     self._send(200, res)
                 elif path == "/api/key":
                     send_key(str(body.get("id")), str(body.get("key")))

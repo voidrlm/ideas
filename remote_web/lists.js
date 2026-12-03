@@ -13,6 +13,7 @@ let walletTab = 'wallet';       // or 'loans'
 let moneyKind = 'spent';        // or 'income'; what a new Wallet entry is
 let loanSide = 'give';          // or 'get'
 let fetchNote = '';
+let pushNote = '';              // what the last commit and push in this list's folder said
 let searchTimer = null;
 let currency = '$';
 let sheetDone = null;           // what Done does in the sheet that's open
@@ -348,7 +349,7 @@ function openList(id, name, color, folder) {
   listColours(color);
   push('listv', placeFrom(folder, 'listv') ? 'open' : 'push');     // the folder you pressed opens out to fill the screen
   listId = id;
-  listData = null; listSeen = ''; showDone = false; walletTab = 'wallet'; fetchNote = '';
+  listData = null; listSeen = ''; showDone = false; walletTab = 'wallet'; fetchNote = ''; pushNote = '';
   knownIds = null; counted = false;
   $('#listv').classList.remove('scrolled');
   $('#list-title').textContent = name || '';
@@ -357,6 +358,7 @@ function openList(id, name, color, folder) {
   $('#list-top').replaceChildren();
   $('#list-body').replaceChildren();
   $('#list-fetch').hidden = true;
+  $('#list-push').hidden = true;
   $('#add-kind').hidden = true;
   $('#add-text').value = '';
   $('#list-scroll').scrollTop = 0;
@@ -384,6 +386,9 @@ async function refreshList() {
     busy = !!(d.fetch && d.fetch.busy);
     if (d.fetch && d.fetch.note && d.fetch.note !== fetchNote && !busy) { if (fetchNote !== '') toast(d.fetch.note); }
     if (d.fetch) fetchNote = busy ? '…' : d.fetch.note;
+    const g = d.git;            // a commit and push that just finished says how it went, once
+    if (g && g.note && !g.busy && g.note !== pushNote && pushNote !== '') toast(g.note);
+    pushNote = g ? (g.busy ? '…' : g.note || ' ') : ' ';
     if (!showDone) {
       const row = homeData && homeData.lists.find((l) => l.id === id);
       keep('list:' + id, d.locked || (d.kind === 'wallet' && d.has_password) ? null : d, row ? JSON.stringify(row) : '');
@@ -516,6 +521,9 @@ function renderList(d) {
   $('#list-big').textContent = d.name;
   $('#list-fetch').hidden = !d.fetch;
   $('#list-fetch').classList.toggle('spin', !!(d.fetch && d.fetch.busy));
+  const work = !!d.git && (d.git.busy || d.git.repos.length > 0);
+  $('#list-push').hidden = !work;
+  $('#list-push').classList.toggle('going', !!(d.git && d.git.busy));
   $('#list-composer').hidden = !!d.locked;
   const kindBox = $('#add-kind'), input = $('#add-text');
   kindBox.hidden = d.kind !== 'wallet';
@@ -683,11 +691,44 @@ async function addToList(ev) {
   else $('#list-scroll').scrollTop = 0;
 }
 
+// What's uncommitted or unpushed in this list's folder, to look at before it's committed and pushed.
+function openPush() {
+  const d = listData, g = d && d.git;
+  if (!g) return;
+  if (g.busy) { toast('Committing and pushing…'); return; }
+  if (!g.repos.length) return;
+  const commits = g.repos.some((r) => r.count > 0);
+  openSheet(commits ? 'Commit and Push' : 'Push', (body) => {
+    const names = g.repos.map((r) => r.name).join(', ');
+    body.append(el('p', 'facts', commits
+      ? `Everything below is committed in ${names} with a message written from the changes, then pushed.`
+      : `Pushes the commits waiting in ${names}.`));
+    for (const r of g.repos) {
+      const card = el('div', 'repo'), head = el('div', 'repo-head');
+      head.append(el('b', '', r.name), el('span', '', [r.branch || 'no branch', r.ahead ? `${r.ahead} commit${r.ahead === 1 ? '' : 's'} to push` : ''].filter(Boolean).join(', ')));
+      card.append(head);
+      for (const [code, path] of r.files) {
+        const row = el('div', 'repo-file');
+        row.append(el('span', 'code ' + (code.includes('D') ? 'gone' : code.includes('?') || code.includes('A') ? 'new' : ''), code), el('span', 'path', path));
+        card.append(row);
+      }
+      if (r.count > r.files.length) card.append(el('div', 'repo-file more', `and ${r.count - r.files.length} more`));
+      body.append(card);
+    }
+    body.append(button('btn accent', commits ? 'Commit and Push' : 'Push', async () => {
+      shut($('#sheet'));
+      pushNote = '…';
+      await op('push', { id: d.id });
+    }));
+  });
+}
+
 function listMenu() {
   const d = listData;
   if (!d || d.locked) return;
   const items = [];
   if (d.fetch) items.push([d.fetch.label + ' Now', () => op('fetch', { kind: d.fetch.kind })]);
+  if (d.git && d.git.repos.length && !d.git.busy) items.push(['Commit and Push…', openPush]);
   if (d.kind === 'shopping') items.push(['Check the Packages', () => op('fetch', { kind: 'packages' })]);
   if (d.done_count) {
     items.push([showDone ? 'Hide Completed' : 'Show Completed', () => { showDone = !showDone; refreshList(); }],
@@ -1234,6 +1275,7 @@ function wireLists() {
   $('#search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 250); });
   $('#add-form').addEventListener('submit', addToList);
   $('#list-menu').addEventListener('click', listMenu);
+  $('#list-push').addEventListener('click', openPush);
   $('#list-fetch').addEventListener('click', () => {
     if (listData && listData.fetch && !listData.fetch.busy) op('fetch', { kind: listData.fetch.kind });
   });

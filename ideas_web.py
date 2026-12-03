@@ -22,10 +22,12 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # run with -I: find the other modules
 import ideas_core as core  # noqa: E402
+import ideas_git as gitx  # noqa: E402
 import ideas_track as track  # noqa: E402
 
 WALLET_OPEN_SECONDS = 15 * 60       # how long the Wallet stays open on a phone after its password
 MAX_IMAGE = 190 * 1024              # an image sent from the phone (it shrinks it first)
+GIT_FRESH = 15           # seconds a look at a folder's git is good for
 FETCHED = ("canvas", "teams", "icloud")
 FETCH_NAMES = {"canvas": "Canvas", "teams": "Teams", "icloud": "iCloud Reminders", "orders": "your orders",
                "packages": "your packages"}
@@ -98,6 +100,8 @@ class App:
         self.undo = {}                      # device -> function that takes back its last delete
         self.busy = set()                   # what's being fetched right now
         self.notes = {}                     # kind -> (what the last fetch said, when)
+        self.git = {}                       # folder -> {"at", "repos"}: what's uncommitted or unpushed there
+        self.git_looking = set()
         self.sent = {}                      # ids of changes made offline that have arrived (so none lands twice)
 
     # ------------------------------------------------------------------ what's shown
@@ -228,6 +232,15 @@ class App:
                 shown = [p for p in s.packages if s.package_shown(p)]
                 out["packages"] = [self._package(p) for p in shown if not s.package_done(p)]
                 out["delivered"] = [self._package(p) for p in shown if s.package_done(p)]
+            folder = lst.get("folder")
+            if folder and os.path.isdir(folder):        # a folder with git in it: what could be committed and pushed
+                key = "push:" + lst["id"]
+                repos, (note, when) = self._git_look(folder), self.notes.get(key, ("", 0))
+                note = note if time.time() - when < 600 else ""
+                if repos or key in self.busy or note:
+                    out["git"] = {"busy": key in self.busy, "note": note, "repos": [
+                        {"name": st["name"], "branch": st["branch"] or "", "ahead": st["ahead"], "count": len(st["files"]),
+                         "files": [[code, path] for code, path in st["files"][:30]]} for st in repos or ()]}
             fetch = {"shopping": "orders"}.get(kind, kind if kind in FETCHED else "")
             if fetch:
                 note, when = self.notes.get(fetch, ("", 0))
@@ -579,6 +592,61 @@ class App:
             n = len(res.get("reminders") or [])
             return (f"{plural(len(out['added']), 'new reminder')} from iCloud" if out["added"] else
                     f"{plural(n, 'reminder')} to do in iCloud" if n else "Nothing to do in iCloud")
+
+    # -- git in a list's folder: commit what's there and push it (ideas_git, as the app's own menu does)
+
+    def _git_look(self, folder):
+        """The repositories under `folder` with something to commit or push, as last looked; None before
+        the first look.  Looking is done on the side, and again when the last look is a while ago: git
+        can be slow, and the phone asks for the list every few seconds."""
+        seen = self.git.get(folder)
+        if (not seen or time.time() - seen["at"] > GIT_FRESH) and folder not in self.git_looking:
+            self.git_looking.add(folder)
+
+            def look():
+                try:
+                    repos = gitx.folder_status(folder)
+                except Exception:           # noqa: BLE001 — no git, a folder that went away…
+                    repos = []
+                finally:
+                    self.git_looking.discard(folder)
+                self.git[folder] = {"at": time.time(), "repos": repos}
+            threading.Thread(target=look, daemon=True).start()
+        return seen["repos"] if seen else None
+
+    def _push(self, folder):
+        every = gitx.folder_repos(folder)
+        repos = [st for st in every if gitx.has_work(st)]
+        if not repos:
+            return "Nothing to commit or push"
+        smart = gitx.find_smart_commit()
+        paths = [st["path"] for st in every]
+        results = [gitx.commit_and_push(st["path"], smart, st["name"],
+                                        [p for p in paths if p != st["path"] and p.startswith(st["path"].rstrip(os.sep) + os.sep)])
+                   for st in repos]
+        self.git.pop(folder, None)
+        ok, failed = [r for r in results if r["pushed"]], [r for r in results if r["error"]]
+        said = []
+        if len(ok) == 1 and ok[0]["committed"]:
+            said.append(f"Pushed {ok[0]['name']}: {ok[0]['committed']}")
+        elif ok:
+            said.append(("Committed and pushed " if any(r["committed"] for r in ok) else "Pushed ")
+                        + ", ".join(r["name"] for r in ok))
+        said += [f"{r['name']}: {r['error']}" for r in failed]
+        return ". ".join(said)
+
+    def op_push(self, _device, a):
+        lst = self.store.get_list(str(a.get("id") or ""))
+        if not lst or not self.store.list_shown(lst["id"]):
+            raise Problem("That list isn't there any more")
+        folder = lst.get("folder")
+        if not folder or not os.path.isdir(folder):
+            raise Problem("This list has no folder linked")
+        key = "push:" + lst["id"]
+        if key in self.busy:
+            return {"said": "Already on it…"}
+        self._bg(key, lambda: self._push(folder))
+        return {"said": "Committing and pushing… this takes a moment"}
 
     def op_fetch(self, _device, a):
         kind = str(a.get("kind") or "")
