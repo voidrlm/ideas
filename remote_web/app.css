@@ -396,7 +396,16 @@ h1, h2, p { margin: 0; }
   position: relative; width: 24px; height: 31px; border-radius: 50%; background: #fff; overflow: hidden;
   box-shadow: inset 0 0 0 1.5px rgba(0, 0, 0, 0.1); transform-origin: 50% 62%;
 }
-.eye b { position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: #14151a; }
+/* b is the iris: its colour is the agent's own (--iris…, set on the tile) unless the look gives another
+   (c-…).  b::before paints it with the pupil in the middle (--pupil: how wide), b::after is the glint. */
+.eye b { position: absolute; left: 50%; top: 50%; width: 17px; height: 17px; margin: -8.5px 0 0 -8.5px; border-radius: 50%; }
+.eye b::before {
+  content: ""; position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 1px rgba(10, 11, 16, 0.3);
+  background: radial-gradient(circle, #0c0d11 0 var(--pupil), transparent calc(var(--pupil) + 5%)),
+              radial-gradient(circle, var(--iris-in, #ffe9a8) 0 40%, var(--iris, #f0a11a) 66%, var(--iris-out, #7a4a05) 100%);
+  transition: --pupil 0.45s var(--pop);
+}
+.eye b::after { content: ""; position: absolute; left: 56%; top: 13%; width: 26%; height: 26%; border-radius: 50%; background: #fff; }
 .mate.off { --fill: color-mix(in srgb, var(--muted) 20%, var(--surface)); --on: var(--ink); --on-soft: var(--muted); box-shadow: none; }
 .mate.asking .mood {
   margin: -1px -3px 0 0; padding: 6px 10px; border-radius: 12px; background: var(--amber); color: #2b1c00; white-space: nowrap;
@@ -452,23 +461,148 @@ h1, h2, p { margin: 0; }
 @keyframes ping { 0% { transform: scale(0.45); } 60%, 100% { transform: scale(1.25); } }
 @keyframes perk { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.1); } }
 /* p-…: what the pupils are */
-.p-tiny .eye b { width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; }
-.p-big .eye b { width: 16px; height: 16px; margin: -8px 0 0 -8px; }
-.p-spark .eye b::after { content: ""; position: absolute; right: 18%; top: 14%; width: 30%; height: 30%; border-radius: 50%; background: #fff; }
+@property --pupil { syntax: "<percentage>"; inherits: true; initial-value: 33%; }
+.p-tiny { --pupil: 15%; }
+.p-big { --pupil: 48%; }
+.p-big .eye b { width: 20px; height: 20px; margin: -10px 0 0 -10px; }
+.p-spark .eye b::after { width: 30%; height: 30%; box-shadow: -5px 7px 0 -1.6px #fff; }       /* a second, smaller glint */
+.p-puppy { --pupil: 54%; }                           /* big wet eyes, looking up at you */
+.p-puppy .eye b { width: 22px; height: 22px; margin: -11px 0 0 -11px; }
+.p-puppy .eye b::after { left: 52%; top: 11%; width: 32%; height: 32%; box-shadow: -7px 9px 0 -2.2px #fff; animation: glint 1.2s ease-in-out infinite; animation-delay: var(--beat, 0s); }
+@keyframes glint { 0%, 100% { scale: 1; } 50% { scale: 0.72; } }
+/* a shape where the iris was */
+.p-star .eye b, .p-heart .eye b, .p-bolt .eye b, .p-up .eye b, .p-down .eye b, .p-hour .eye b { width: 20px; height: 20px; margin: -10px 0 0 -10px; border-radius: 0; }
+.p-star .eye b::before, .p-heart .eye b::before, .p-bolt .eye b::before, .p-up .eye b::before, .p-down .eye b::before, .p-hour .eye b::before { content: none; }
+.p-star .eye b::after, .p-heart .eye b::after, .p-bolt .eye b::after, .p-up .eye b::after, .p-down .eye b::after, .p-hour .eye b::after,
+.p-q .eye b::after, .p-bang .eye b::after, .p-gear .eye b::after, .p-spiral .eye b::after { content: none; }
 .p-star .eye b {
-  width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 0; background: #14151a;
+  background: linear-gradient(#ffd23d, #f08c00);
   clip-path: polygon(50% 0, 62% 36%, 100% 38%, 70% 60%, 80% 100%, 50% 76%, 20% 100%, 30% 60%, 0 38%, 38% 36%);
   animation: turn 2.4s linear infinite; animation-delay: var(--beat, 0s);
 }
-.p-spiral .eye b {
-  width: 20px; height: 20px; margin: -10px 0 0 -10px;
-  background: conic-gradient(#14151a 0 25%, #fff 0 50%, #14151a 0 75%, #fff 0);
+.p-heart .eye b {
+  background: linear-gradient(#ff5c93, #e0193f);
+  clip-path: polygon(50% 100%, 12% 62%, 0 40%, 2% 20%, 14% 6%, 30% 4%, 42% 10%, 50% 22%, 58% 10%, 70% 4%, 86% 6%, 98% 20%, 100% 40%, 88% 62%);
+  animation: heartbeat 1.2s ease-in-out infinite; animation-delay: var(--beat, 0s);
+}
+@keyframes heartbeat { 0%, 44%, 100% { scale: 1; } 12% { scale: 1.24; } 24% { scale: 0.96; } 34% { scale: 1.16; } }
+.p-bolt .eye b {
+  background: linear-gradient(#ffc400, #ff6a00);
+  clip-path: polygon(58% 0, 14% 56%, 44% 56%, 34% 100%, 86% 40%, 54% 40%, 70% 0);
+  animation: zap 0.6s steps(1) infinite; animation-delay: var(--beat, 0s);
+}
+@keyframes zap { 0%, 100% { scale: 1; opacity: 1; } 40% { scale: 1.18; opacity: 1; } 55% { scale: 0.9; opacity: 0.35; } 70% { scale: 1.1; opacity: 1; } }
+.p-up .eye b, .p-down .eye b { width: 16px; height: 18px; margin: -9px 0 0 -8px; background: linear-gradient(var(--iris, #f0a11a), var(--iris-out, #7a4a05)); }
+.p-up .eye b { clip-path: polygon(50% 0, 100% 52%, 68% 52%, 68% 100%, 32% 100%, 32% 52%, 0 52%); }
+.p-down .eye b { clip-path: polygon(32% 0, 68% 0, 68% 48%, 100% 48%, 50% 100%, 0 48%, 32% 48%); }
+.p-hour .eye b {
+  width: 15px; height: 19px; margin: -9.5px 0 0 -7.5px; background: linear-gradient(#8a6a3a 0 12%, #f3c56b 12% 50%, #e39b2d 50% 88%, #8a6a3a 88%);
+  clip-path: polygon(0 0, 100% 0, 100% 12%, 58% 50%, 100% 88%, 100% 100%, 0 100%, 0 88%, 42% 50%, 0 12%);
+  animation: flip 2.4s ease-in-out infinite; animation-delay: var(--beat, 0s);
+}
+@keyframes flip { 0%, 40% { rotate: 0deg; } 50%, 90% { rotate: 180deg; } 100% { rotate: 360deg; } }
+.p-gear .eye b { width: 21px; height: 21px; margin: -10.5px 0 0 -10.5px; }
+.p-gear .eye b::before {
+  box-shadow: none; transition: none;
+  background: radial-gradient(circle, #fff 0 17%, #2d3038 19% 50%, transparent 52%), repeating-conic-gradient(#2d3038 0 24deg, transparent 0 45deg);
+  animation: turn 2.4s linear infinite; animation-delay: var(--beat, 0s);
+}
+.p-gear .eye:last-child b::before { animation-direction: reverse; }                 /* they mesh */
+.p-q .eye b, .p-bang .eye b { width: 20px; height: 24px; margin: -12px 0 0 -10px; }
+.p-q .eye b::before, .p-bang .eye b::before {
+  content: "?"; inset: 0; border-radius: 0; box-shadow: none; background: none; transition: none;
+  font: 900 23px/24px var(--display); text-align: center; color: #14151a;
+}
+.p-bang .eye b::before { content: "!"; color: #d21a1a; }
+.p-spiral .eye b { width: 22px; height: 22px; margin: -11px 0 0 -11px; }
+.p-spiral .eye b::before {
+  box-shadow: none; transition: none;
+  background: radial-gradient(circle, #14151a 0 12%, transparent 14%), conic-gradient(#ff3d7f 0 12.5%, #fff 0 25%, #ffb400 0 37.5%, #fff 0 50%, #2ec4b6 0 62.5%, #fff 0 75%, #7a5cff 0 87.5%, #fff 0);
   animation: turn 1.2s linear infinite; animation-delay: var(--beat, 0s);
 }
-.p-x .eye b { width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 0; background: none; }
-.p-x .eye b::before, .p-x .eye b::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 3.5px; margin-top: -1.75px; border-radius: 2px; background: #14151a; transform: rotate(45deg); }
+.p-x .eye b { width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 0; }
+.p-x .eye b::before, .p-x .eye b::after {
+  content: ""; position: absolute; inset: auto; left: 0; right: 0; top: 50%; width: auto; height: 3.5px; margin-top: -1.75px; border-radius: 2px;
+  box-shadow: none; background: #14151a; transform: rotate(45deg); transition: none;
+}
 .p-x .eye b::after { transform: rotate(-45deg); }
 @keyframes turn { to { transform: rotate(360deg); } }
+/* c-…: another colour of eye than the agent's own, for what it's doing */
+.c-red { --iris-in: #ffb9a3; --iris: #e5261f; --iris-out: #6e0a0d; }
+.c-gold { --iris-in: #fff6b3; --iris: #f2b100; --iris-out: #7d4e00; }
+.c-green { --iris-in: #dcffc2; --iris: #2fbf63; --iris-out: #0a5a30; }
+.c-ice { --iris-in: #e8fcff; --iris: #37b7ea; --iris-out: #0d4c7c; }
+.c-pink { --iris-in: #ffe3ef; --iris: #ff5fa2; --iris-out: #8f1450; }
+.c-ghost { --iris-in: #fff; --iris: #d5e6ee; --iris-out: #8ba3b0; }
+.c-odd .eye:first-child { --iris-in: #e8fcff; --iris: #37b7ea; --iris-out: #0d4c7c; }       /* one of each */
+.c-odd .eye:last-child { --iris-in: #ffe3ef; --iris: #ff5fa2; --iris-out: #8f1450; }
+.c-test .eye b::before { animation: passfail 1.2s steps(1) infinite; animation-delay: var(--beat, 0s); }      /* red, green, red… */
+.c-test { --iris-in: #ffb9a3; --iris: #e5261f; --iris-out: #6e0a0d; }
+@keyframes passfail { 0%, 100% { filter: none; } 50% { filter: hue-rotate(115deg) saturate(1.3); } }
+.c-galaxy .eye b::before {
+  background: radial-gradient(circle, #0c0d11 0 var(--pupil), transparent calc(var(--pupil) + 5%)),
+              radial-gradient(circle at 28% 30%, #fff 0 5%, transparent 7%), radial-gradient(circle at 74% 68%, #fff 0 4%, transparent 6%),
+              conic-gradient(#6a35ff, #ff4fa3, #38c6ff, #7dffcf, #6a35ff);
+  animation: turn 2.4s linear infinite; animation-delay: var(--beat, 0s);
+}
+.c-rainbow .eye b::before {
+  background: radial-gradient(circle, #0c0d11 0 var(--pupil), transparent calc(var(--pupil) + 5%)),
+              conic-gradient(#ff3b30, #ff9500, #ffd60a, #34c759, #32ade6, #5e5ce6, #ff2d92, #ff3b30);
+  animation: turn 1.2s linear infinite; animation-delay: var(--beat, 0s);
+}
+.c-fire .eye b::before {
+  background: radial-gradient(circle, #0c0d11 0 var(--pupil), transparent calc(var(--pupil) + 5%)),
+              radial-gradient(circle at 50% 72%, #fff6b0 0 26%, #ffb300 46%, #ff5a00 72%, #a11500 100%);
+  animation: flame 0.4s ease-in-out infinite alternate; animation-delay: var(--beat, 0s);
+}
+@keyframes flame { from { filter: brightness(0.92); scale: 0.96; } to { filter: brightness(1.18) saturate(1.2); scale: 1.06; } }
+.c-radar { --pupil: 14%; }
+.c-radar .eye b::before {
+  background: radial-gradient(circle, #d8ffe2 0 var(--pupil), transparent calc(var(--pupil) + 5%)),
+              conic-gradient(#8dffa8 0 4%, rgba(60, 220, 110, 0.6) 12%, #0b3a1d 34% 100%);
+  animation: turn 1.2s linear infinite; animation-delay: var(--beat, 0s);
+}
+.c-radar .eye b::after { content: none; }
+.c-matrix .eye b::before {
+  background: radial-gradient(circle, #0c0d11 0 var(--pupil), transparent calc(var(--pupil) + 5%)),
+              repeating-linear-gradient(0deg, #062611 0 2px, #37e06c 2px 3.4px);
+  background-size: auto, 100% 6.8px; animation: lines 0.6s linear infinite; animation-delay: var(--beat, 0s);
+}
+@keyframes lines { to { background-position: 0 0, 0 6.8px; } }
+.c-globe .eye b::before {
+  background: radial-gradient(circle, #0c0d11 0 var(--pupil), transparent calc(var(--pupil) + 5%)),
+              radial-gradient(circle at 26% 34%, #54e283 0 17%, transparent 19%), radial-gradient(circle at 72% 66%, #54e283 0 20%, transparent 22%),
+              radial-gradient(circle at 76% 24%, #54e283 0 9%, transparent 11%), radial-gradient(circle at 30% 76%, #54e283 0 8%, transparent 10%),
+              radial-gradient(circle, #5fb6ff, #1f6fe0 70%, #0b3a8a);
+  animation: turn 2.4s linear infinite; animation-delay: var(--beat, 0s);
+}
+/* A change of look: the eyes squeeze shut on the old one and spring open on the new (changeLook in app.js). */
+.face.swap-out .eye { animation: eye-shut 0.16s ease-in both; }
+.face.swap-in .eye { animation: eye-open 0.55s var(--pop) both; }
+.face.swap-in .eye:last-child { animation-delay: 0.05s; }
+.face.swap-in.wake .eye { animation: eye-wake 1s var(--pop) both; }                 /* out of a rest: two bleary blinks first */
+.face.swap-in.doze .eye { animation: eye-doze 0.7s ease-out both; }                 /* and into one: slowly */
+@keyframes eye-shut { to { transform: scale(1.3, 0.05); } }
+@keyframes eye-open { 0% { transform: scale(1.3, 0.05); } 45% { transform: scale(0.86, 1.26); } 70% { transform: scale(1.06, 0.94); } }
+@keyframes eye-wake { 0% { transform: scale(1.3, 0.05); } 18% { transform: scale(1, 0.55); } 30% { transform: scale(1.2, 0.08); } 48% { transform: scale(1, 0.8); } 58% { transform: scale(1.2, 0.08); } 80% { transform: scale(0.88, 1.24); } }
+@keyframes eye-doze { 0% { transform: scale(1.1, 0.3) translateY(-4px); opacity: 0.3; } 60% { transform: scale(1, 1.15); opacity: 1; } }
+.face.burst::before {
+  content: ""; position: absolute; left: 50%; top: 50%; z-index: 2; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%;
+  pointer-events: none; animation: burst 0.8s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes burst {
+  0% { opacity: 1; box-shadow: 0 0 0 0 #fff, 0 0 0 0 #ffd84a, 0 0 0 0 #ff7aa8, 0 0 0 0 #7df0ff, 0 0 0 0 #fff, 0 0 0 0 #b6ff7a, 0 0 0 0 #ffd84a, 0 0 0 0 #fff; }
+  70% { opacity: 1; }
+  100% { opacity: 0; box-shadow: -34px -20px 0 -1px #fff, 36px -22px 0 -1px #ffd84a, -40px 8px 0 -1.5px #ff7aa8, 44px 10px 0 -1px #7df0ff, -10px -34px 0 -1.5px #fff, 14px 28px 0 -1px #b6ff7a, -26px 26px 0 -1.5px #ffd84a, 24px -36px 0 -2px #fff; }
+}
+/* …and the tile itself answers a change of state */
+.mate.jolt-go { animation: jolt-go 0.6s var(--pop); }
+.mate.jolt-ask { animation: jolt-ask 0.7s ease-in-out; }
+.mate.jolt-done { animation: jolt-done 0.7s var(--pop); }
+@keyframes jolt-go { 30% { transform: translateY(-7px) scale(1.03); } 60% { transform: translateY(1px) scale(0.99); } }
+@keyframes jolt-ask { 15% { transform: rotate(-3.5deg) scale(1.04); } 35% { transform: rotate(3deg) scale(1.04); } 55% { transform: rotate(-2deg); } 75% { transform: rotate(1deg); } }
+@keyframes jolt-done { 30% { transform: scale(1.07); } 60% { transform: scale(0.98); } }
+@media (prefers-reduced-motion: reduce) { .face.swap-out .eye, .face.swap-in .eye, .face.burst::before, .mate[class*="jolt-"] { animation: none; } }
 .e-wide .eye { transform: scale(1.12); } .e-wide { gap: 8px; }
 .tilt { transform: rotate(-9deg); }
 /* lid-…: the eyelids, in the tile's own colour */

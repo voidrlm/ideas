@@ -640,50 +640,50 @@ function eyes(look) {
 const LOOKS = {
   // working
   busy: 'm-read',                                   // working, and that's all that's known
-  think: 'm-think lid-brow x-dots',                 // up and away, one lid low
-  say: 'm-bob p-spark',                             // writing to you
+  think: 'm-think c-galaxy lid-brow x-dots',                 // up and away, one lid low
+  say: 'm-bob c-pink p-spark',                             // writing to you
   read: 'm-read',                                   // along the lines
-  look: 'p-big p-spark e-wide',                     // a picture
-  edit: 'm-type lid-low',                           // down at the keys
-  write: 'm-type p-spark e-wide',                   // a new file
-  search: 'm-dart lid-squint',                      // through the code
+  look: 'p-big c-rainbow e-wide',                     // a picture
+  edit: 'm-type c-green lid-low',                           // down at the keys
+  write: 'm-type c-green p-spark e-wide',                   // a new file
+  search: 'm-dart c-ice lid-squint',                      // through the code
   list: 'm-scan',                                   // round the folder
-  websearch: 'm-orbit e-wide',                      // round the world
-  webread: 'm-read lid-brow',                       // a page, one brow up
-  delegate: 'm-apart',                              // handing work out, both ways
-  plan: 'm-tick',                                   // down the checklist
+  websearch: 'm-orbit c-globe e-wide',                      // round the world
+  webread: 'm-read c-globe lid-brow',                       // a page, one brow up
+  delegate: 'm-apart c-odd',                              // handing work out, both ways
+  plan: 'm-tick c-gold',                                   // down the checklist
   skill: 'p-star',
-  plug: 'm-side p-big',                             // off to another program
-  watch: 'm-follow lid-low',                        // output going by
-  wait: 'm-roll lid-half',                          // bored
+  plug: 'p-bolt',                             // off to another program
+  watch: 'm-follow c-matrix lid-low',                        // output going by
+  wait: 'p-hour',                          // bored
   dizzy: 'p-spiral',                                // the conversation is being summarised
-  oops: 'p-tiny m-shake e-wide',                    // that failed
-  test: 'p-tiny m-dart lid-worried x-sweat',        // please pass
-  build: 'm-orbit lid-set',                         // grinding
-  install: 'm-fall',                                // coming down
+  oops: 'p-tiny c-red m-shake e-wide',                    // that failed
+  test: 'p-tiny c-test m-dart lid-worried x-sweat',        // please pass
+  build: 'p-gear lid-set',                         // grinding
+  install: 'p-down m-fall',                                // coming down
   gitlook: 'm-side lid-brow',                       // what changed?
-  commit: 'm-cross lid-set',                        // careful now
-  push: 'm-rise e-wide',                            // going up
-  pull: 'm-fall lid-low',
+  commit: 'm-cross c-green lid-set',                        // careful now
+  push: 'p-up m-rise e-wide',                            // going up
+  pull: 'p-down m-fall lid-low',
   git: 'm-follow',
-  delete: 'p-tiny e-wide lid-worried',              // gulp
-  kill: 'p-tiny lid-angry',
-  net: 'm-ping',                                    // anyone there?
+  delete: 'p-tiny c-ghost e-wide lid-worried',              // gulp
+  kill: 'p-tiny c-red lid-angry',
+  net: 'c-radar',                                    // anyone there?
   run: 'm-follow p-spark',
-  serve: 'lid-half',                                // steady
-  lint: 'm-skim lid-squint',                        // nitpicking
-  format: 'm-cross lid-squint',
-  types: 'm-read lid-set',
-  ship: 'm-rise lid-set',
+  serve: 'c-green lid-half',                                // steady
+  lint: 'm-skim c-ice lid-squint',                        // nitpicking
+  format: 'm-cross c-ice lid-squint',
+  types: 'm-read c-ice lid-set',
+  ship: 'm-rise c-fire lid-set',
   inspect: 'm-scan lid-brow',
   tidy: 'm-tick lid-low',
-  db: 'm-skim p-big',
+  db: 'm-skim c-ice p-big',
   // needs you (nothing beside the eyes here: that's where "Needs you" is written)
-  ask: 'm-up p-big m-perk',
-  'ask-risky': 'p-tiny m-shake lid-worried',        // may I really?
-  'ask-question': 'm-up lid-brow tilt',             // head on one side
-  'ask-plan': 'p-big p-spark m-perk',               // look what I made
-  'ask-long': 'm-roll lid-half',                    // still waiting for you
+  ask: 'm-up p-puppy m-perk',
+  'ask-risky': 'p-bang m-shake',        // may I really?
+  'ask-question': 'p-q tilt',             // head on one side
+  'ask-plan': 'p-heart m-perk',               // look what I made
+  'ask-long': 'p-hour',                    // still waiting for you
   // not working: shut
   done: 'happy',                                    // just finished
   rest: 'shut',
@@ -715,10 +715,38 @@ function lookFor(s, state) {
 
 const CREW = ['#3584e4', '#2ec27e', '#ff7800', '#9141ac', '#e01b24', '#e5a50a', '#0f9aa8', '#d6417e'];
 
-function crewColour(id) {
+// The colour of each one's eyes (light middle, the colour, dark rim): one that stands out on its tile.
+const CREW_EYES = [['#ffe9a8', '#f0a11a', '#7a4a05'], ['#eedcff', '#9a5cf0', '#47208a'], ['#dff6ff', '#2aa5e8', '#0c4a78'],
+                   ['#f1ffc2', '#9bd61f', '#466a05'], ['#d5fff6', '#19b9a3', '#07564d'], ['#e2e5ff', '#5c63e8', '#23278a'],
+                   ['#ffe1d6', '#ff7350', '#8a2a12'], ['#dcffd9', '#35c46a', '#0c5e33']];
+
+function crewNumber(id) {
   let h = 7;
   for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return CREW[h % CREW.length];
+  return h % CREW.length;
+}
+
+function crewColour(id) {
+  return CREW[crewNumber(id)];
+}
+
+// An agent's eyes go from one look to another: they squeeze shut on the old one and spring open on the
+// new, and when it's a change of state (it woke, it needs you, it finished) the tile joins in.
+let lastLooks = {};             // id -> {look, state}, as last drawn
+function changeLook(face, mate, was, look, state) {
+  face.classList.add('swap-out');
+  setTimeout(() => {
+    const turned = was.state !== state;
+    const how = !turned ? '' : state === 'working' && was.state !== 'asking' ? ' wake' : state === 'idle' || state === 'off' ? ' doze' : '';
+    const party = turned && (state === 'asking' || (state === 'idle' && was.state === 'working'));
+    face.className = `face ${look} swap-in${how}${party ? ' burst' : ''}`;
+    const jolt = !turned ? '' : state === 'asking' ? 'jolt-ask' : state === 'working' ? 'jolt-go' : state === 'idle' ? 'jolt-done' : '';
+    if (jolt) mate.classList.add(jolt);
+    setTimeout(() => {
+      face.classList.remove('swap-in', 'wake', 'doze', 'burst');
+      if (jolt) mate.classList.remove(jolt);
+    }, 1100);
+  }, 170);
 }
 
 function renderAgents(data) {
@@ -730,6 +758,7 @@ function renderAgents(data) {
   const frag = document.createDocumentFragment();
   $('#empty').hidden = true;
   let asking = 0, working = 0, i = 0;
+  const looks = {};
   for (const s of data.sessions) {
     const reach = s.control || s.direct;
     const state = !reach ? 'off' : ['working', 'asking', 'idle'].includes(s.state) ? s.state : 'off';
@@ -740,8 +769,14 @@ function renderAgents(data) {
     mate.dataset.id = s.id;
     mate.style.setProperty('--c', colour);
     mate.style.setProperty('--i', i++);
+    ['--iris-in', '--iris', '--iris-out'].forEach((name, k) => mate.style.setProperty(name, CREW_EYES[crewNumber(s.id)][k]));
     const top = el('span', 'mate-top');
-    top.append(eyes(lookFor(s, state)));     // the eyes say what it's doing; only the rest needs words
+    const look = lookFor(s, state), was = lastLooks[s.id];
+    const changed = was && was.look !== look && !calm.matches && visible('agents');
+    const face = eyes(changed ? was.look : look);       // the eyes say what it's doing; only the rest needs words
+    if (changed) changeLook(face, mate, was, look, state);
+    looks[s.id] = { look, state };
+    top.append(face);
     if (state === 'asking') top.append(el('span', 'mood', 'Needs you'));
     else if (state === 'off') top.append(el('span', 'mood', s.resumable ? 'In a window' : 'Listed only'));
     const title = s.title || (s.chat ? 'New chat' : s.name || s.folder);
@@ -763,6 +798,7 @@ function renderAgents(data) {
   if (!data.sessions.length) blank.append(el('span', 'mate-where', 'Start Claude Code, Codex or OpenRouter in your home folder or one of your projects.'));
   frag.append(blank);
   box.replaceChildren(frag);
+  lastLooks = looks;
   const doing = [working ? `${working} working` : '', asking ? `${asking} need${asking === 1 ? 's' : ''} you` : ''].filter(Boolean);
   $('#host').textContent = (doing.length ? doing.join(', ') + ', ' : '') + `on ${data.host}`;
   if (!agentsDrawn) {            // the first time, they arrive one after another
