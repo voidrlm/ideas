@@ -12,6 +12,7 @@ says no and the phone offers to move the session instead.
 """
 
 import ctypes
+import datetime as dt
 import json
 import os
 import re
@@ -120,6 +121,130 @@ def tool_line(name, a):
     return short, _clip(hint, 100)
 
 
+# What an agent is doing, in one word, for the eyes on its tile on the phone (remote_web/app.js: LOOKS).
+_SKIP = {"cd", "echo", "export", "source", ".", "set", "pwd", "true", "unset", "printf", "pushd", "popd"}
+_WRAP = {"sudo", "time", "nohup", "setsid", "env", "command", "exec", "npx", "bunx", "pnpx", "xvfb-run", "nice"}
+_BY_NAME = {
+    "test": "pytest jest vitest tox rspec phpunit ctest playwright nosetests",
+    "build": "make cmake ninja meson gradle gradlew mvn gcc g++ clang cc rustc javac webpack rollup esbuild",
+    "types": "tsc mypy pyright",
+    "lint": "eslint flake8 pylint shellcheck clippy stylelint",
+    "format": "prettier black gofmt rustfmt isort",
+    "delete": "rm rmdir shred unlink",
+    "kill": "kill pkill killall",
+    "list": "ls find tree fd du stat wc file which locate",
+    "read": "cat head tail less bat sed awk jq cut sort uniq diff",
+    "search": "grep rg ag ack",
+    "net": "curl wget ping dig nslookup nc http ssh telnet",
+    "push": "scp rsync",
+    "ship": "docker podman kubectl helm docker-compose wrangler terraform vercel fly flyctl",
+    "wait": "sleep wait",
+    "watch": "watch",
+    "inspect": "systemctl journalctl ps top htop pgrep df free uname lsblk dmesg id whoami date lsof ss ip",
+    "tidy": "mv cp mkdir touch chmod chown ln tar zip unzip gzip gunzip",
+    "db": "psql sqlite3 mysql mongosh redis-cli",
+    "install": "pip pip3 dnf apt apt-get yum brew flatpak pacman conda",
+    "serve": "uvicorn gunicorn flask vite next nodemon",
+}
+_NAMED = {name: act for act, names in _BY_NAME.items() for name in names.split()}
+_GIT = {"status": "gitlook", "diff": "gitlook", "log": "gitlook", "show": "gitlook", "blame": "gitlook",
+        "branch": "gitlook", "remote": "gitlook", "ls-files": "gitlook", "describe": "gitlook",
+        "commit": "commit", "add": "commit", "push": "push", "pull": "pull", "fetch": "pull", "clone": "pull",
+        "clean": "delete"}
+_SCRIPTS = (("test", "test"), ("build", "build"), ("dev", "serve"), ("start", "serve"), ("serve", "serve"),
+            ("preview", "serve"), ("lint", "lint"), ("format", "format"), ("fmt", "format"), ("type", "types"),
+            ("check", "lint"))
+RISKY = {"delete", "kill", "push", "install", "ship", "db"}       # worth a worried look when it asks first
+
+
+def _one_command(part):
+    words = part.split("|")[0].split()
+    while words and (words[0] in _WRAP or re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]) or words[0].startswith("-")
+                     or words[0].isdigit()):
+        words.pop(0)
+    if words[:1] == ["timeout"] or words[:2] in (["uv", "run"], ["poetry", "run"]):
+        return _one_command(" ".join(words[2:]))
+    if not words or words[0] in _SKIP:
+        return ""
+    w, rest = os.path.basename(words[0]), words[1:]
+    sub = next((x for x in rest if not x.startswith("-")), "")
+    if w == "git":
+        for flag in ("-c", "-C"):               # git -c user.name=… commit: the option's value isn't the command
+            while flag in rest:
+                del rest[rest.index(flag):rest.index(flag) + 2]
+        return _GIT.get(next((x for x in rest if not x.startswith("-")), ""), "git")
+    if w == "gh":
+        return "push" if sub in ("pr", "release") and "create" in rest else "pull" if "clone" in rest else "gitlook"
+    if w in ("npm", "yarn", "pnpm", "bun") and sub in ("install", "i", "ci", "add", "update", "upgrade"):
+        return "install"
+    if w in ("npm", "yarn", "pnpm", "bun"):
+        script = next((x for x in rest if not x.startswith("-") and x != "run"), "")
+        return next((act for key, act in _SCRIPTS if key in script), "run")
+    if w in ("cargo", "go"):
+        return {"test": "test", "build": "build", "check": "build", "install": "install", "add": "install",
+                "get": "install", "clippy": "lint", "vet": "lint", "fmt": "format"}.get(sub, "run")
+    if w in ("make", "ninja", "meson", "gradle", "gradlew", "mvn") and any(x in ("test", "check") for x in rest):
+        return "test"
+    if w in ("uv", "poetry"):
+        return "install" if sub in ("pip", "sync", "add", "install", "lock") else "run"
+    if w == "ruff":
+        return "format" if sub == "format" else "lint"
+    if w == "tail" and any(x.startswith("-") and "f" in x for x in rest):
+        return "watch"
+    if w in ("pip", "pip3", "dnf", "apt", "apt-get", "yum", "brew", "flatpak", "pacman", "conda") and not (
+            {"install", "add", "update", "upgrade", "remove", "uninstall"} & set(rest)):
+        return "inspect"
+    if w in _NAMED:
+        return _NAMED[w]
+    if re.fullmatch(r"python[\d.]*|node|deno|ruby|php|java|bash|sh|zsh", w):
+        text = " ".join(rest)
+        if re.search(r"-m (pytest|unittest)|\btest", text):
+            return "test"
+        if "-m pip" in text:
+            return "install"
+        if "http.server" in text:
+            return "serve"
+        if "py_compile" in text or "--check" in rest:
+            return "lint"
+    return "run"
+
+
+def bash_act(command):
+    """What a shell command is for, in one word: "npm test" -> "test", "git push" -> "push"."""
+    for part in re.split(r"&&|\|\||;|\n", str(command or "")[:2000]):
+        act = _one_command(part.strip())
+        if act:
+            return act
+    return "run"
+
+
+def tool_act(name, a):
+    """What a tool call is, in one word: ("Read", {...}) -> "read"."""
+    a = a if isinstance(a, dict) else {}
+    if name == "Bash":
+        return bash_act(a.get("command"))
+    if name in ("Read", "NotebookRead"):
+        path = str(a.get("file_path") or "").lower()
+        return "look" if path.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".pdf")) else "read"
+    if name.startswith("mcp__"):
+        return "plug"
+    return {"Edit": "edit", "MultiEdit": "edit", "NotebookEdit": "edit", "Write": "write", "Grep": "search",
+            "Glob": "list", "ToolSearch": "list", "WebSearch": "websearch", "WebFetch": "webread",
+            "Task": "delegate", "Agent": "delegate", "TodoWrite": "plan", "EnterPlanMode": "plan",
+            "ExitPlanMode": "planready", "AskUserQuestion": "question", "Skill": "skill",
+            "BashOutput": "watch", "TaskOutput": "watch", "Monitor": "watch", "KillShell": "kill",
+            "TaskStop": "kill", "ScheduleWakeup": "wait"}.get(name, "run")
+
+
+def _ago(stamp):
+    """Seconds since a transcript's time ("2026-12-03T11:38:27", UTC); 0 when there's no telling."""
+    try:
+        then = dt.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, time.time() - then.timestamp())
+
+
 class Transcript:
     """One conversation file, read a bit further each time it's asked about."""
 
@@ -202,7 +327,8 @@ class Transcript:
                 self._add("note" if d.get("isApiErrorMessage") else "assistant", _clip(b["text"]), d.get("timestamp"))
             elif b.get("type") == "tool_use":
                 verb, what = tool_line(b.get("name") or "", b.get("input"))
-                m = self._add("tool", what, d.get("timestamp"), verb=verb)
+                m = self._add("tool", what, d.get("timestamp"), verb=verb,
+                              act=tool_act(b.get("name") or "", b.get("input")))
                 if b.get("name") in ("AskUserQuestion", "ExitPlanMode"):
                     m["ask"] = True
                     if b.get("name") == "AskUserQuestion":
@@ -276,6 +402,42 @@ class Transcript:
             if m["role"] in ("assistant", "user") and m["text"]:
                 return ("You: " if m["role"] == "user" else "") + " ".join(m["text"].split())[:140]
         return ""
+
+    def doing(self, state):
+        """What it's up to right now, for its tile on the phone: {"act": one word (see tool_act; also think,
+        say, dizzy, oops, ask, ask-risky, ask-question, ask-plan, done, rest, asleep, new), "what": the file
+        or command, "long": 0, or 1 / 2 when it's been at it (or waiting for you) a long while}."""
+        with self.lock:
+            msgs = list(self.messages[-40:])
+            waiting = self.waiting_on()
+        last = msgs[-1] if msgs else None
+        if state == "asking":
+            act = (waiting or {}).get("act") or ""
+            kind = ("ask-plan" if act == "planready" else "ask-question" if (waiting or {}).get("ask")
+                    else "ask-risky" if act in RISKY else "ask")
+            waited = _ago(last["time"]) if last else 0
+            return {"act": kind, "what": "", "long": 2 if waited > 1800 else 1 if waited > 300 else 0}
+        if state == "working":
+            asked = next((m for m in reversed(msgs) if m["role"] == "user"), None)
+            at_it = _ago(asked["time"]) if asked else 0
+            out = {"act": "think", "what": "", "long": 2 if at_it > 2700 else 1 if at_it > 900 else 0}
+            if last is None or last["role"] == "user":
+                return out
+            if last["role"] == "assistant":
+                out["act"] = "say"
+            elif last["role"] == "note":
+                out["act"] = "dizzy" if "summarised" in last["text"] else "think"
+            elif last["role"] == "tool":
+                out.update(act="oops" if last.get("failed") else last.get("act") or "run",
+                           what=last["text"][:60] if last.get("verb") in ("Read", "Edited", "Wrote") else "")
+            return out
+        if last is None:
+            return {"act": "new", "what": "", "long": 0}
+        try:
+            quiet = time.time() - os.path.getmtime(self.path)
+        except OSError:
+            quiet = 0
+        return {"act": "done" if quiet < 180 else "asleep" if quiet > 2700 else "rest", "what": "", "long": 0}
 
     def waiting_on(self):
         """The tool call Claude may be waiting for your OK on: the newest one with no result yet."""

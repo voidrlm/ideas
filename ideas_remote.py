@@ -631,6 +631,8 @@ def describe(s):
         out["last"] = out["last"] or _last_line(scr["text"])
     elif not s["direct"]:
         out["state"] = "outside"
+    if t is not None and out["state"] in ("working", "asking", "idle"):
+        out.update(t.doing(out["state"]))       # act, what, long: what its eyes show on the phone
     return out
 
 

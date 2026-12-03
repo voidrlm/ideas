@@ -623,14 +623,94 @@ function plain(text) {
 // Your agents are a crew: each one a tile in a colour of its own, with a pair of eyes that show what it's
 // doing.  They're open and reading along only while it works (and look up at you when it needs you);
 // the rest of the time they're shut.  The last tile is empty: start another.
-function eyes() {
-  const face = el('span', 'face');
+function eyes(look) {
+  const face = el('span', 'face' + (look ? ' ' + look : ''));
   for (let n = 0; n < 2; n++) {
     const eye = el('span', 'eye');
     eye.append(el('b'));
     face.append(eye);
   }
   return face;
+}
+
+// The eyes for everything an agent can be up to (the word comes from the computer: ideas_chat.py, doing).
+// Each look is put together from a few parts, drawn in app.css under "eyes":
+//   m-…  how the pupils move      p-…  what the pupils are      lid-…  the eyelids
+//   shut, happy, flat  no eye at all, only a line      x-…  something beside the eyes
+const LOOKS = {
+  // working
+  busy: 'm-read',                                   // working, and that's all that's known
+  think: 'm-think lid-brow x-dots',                 // up and away, one lid low
+  say: 'm-bob p-spark',                             // writing to you
+  read: 'm-read',                                   // along the lines
+  look: 'p-big p-spark e-wide',                     // a picture
+  edit: 'm-type lid-low',                           // down at the keys
+  write: 'm-type p-spark e-wide',                   // a new file
+  search: 'm-dart lid-squint',                      // through the code
+  list: 'm-scan',                                   // round the folder
+  websearch: 'm-orbit e-wide',                      // round the world
+  webread: 'm-read lid-brow',                       // a page, one brow up
+  delegate: 'm-apart',                              // handing work out, both ways
+  plan: 'm-tick',                                   // down the checklist
+  skill: 'p-star',
+  plug: 'm-side p-big',                             // off to another program
+  watch: 'm-follow lid-low',                        // output going by
+  wait: 'm-roll lid-half',                          // bored
+  dizzy: 'p-spiral',                                // the conversation is being summarised
+  oops: 'p-tiny m-shake e-wide',                    // that failed
+  test: 'p-tiny m-dart lid-worried x-sweat',        // please pass
+  build: 'm-orbit lid-set',                         // grinding
+  install: 'm-fall',                                // coming down
+  gitlook: 'm-side lid-brow',                       // what changed?
+  commit: 'm-cross lid-set',                        // careful now
+  push: 'm-rise e-wide',                            // going up
+  pull: 'm-fall lid-low',
+  git: 'm-follow',
+  delete: 'p-tiny e-wide lid-worried',              // gulp
+  kill: 'p-tiny lid-angry',
+  net: 'm-ping',                                    // anyone there?
+  run: 'm-follow p-spark',
+  serve: 'lid-half',                                // steady
+  lint: 'm-skim lid-squint',                        // nitpicking
+  format: 'm-cross lid-squint',
+  types: 'm-read lid-set',
+  ship: 'm-rise lid-set',
+  inspect: 'm-scan lid-brow',
+  tidy: 'm-tick lid-low',
+  db: 'm-skim p-big',
+  // needs you (nothing beside the eyes here: that's where "Needs you" is written)
+  ask: 'm-up p-big m-perk',
+  'ask-risky': 'p-tiny m-shake lid-worried',        // may I really?
+  'ask-question': 'm-up lid-brow tilt',             // head on one side
+  'ask-plan': 'p-big p-spark m-perk',               // look what I made
+  'ask-long': 'm-roll lid-half',                    // still waiting for you
+  // not working: shut
+  done: 'happy',                                    // just finished
+  rest: 'shut',
+  asleep: 'shut x-zzz',
+  new: 'shut x-spark',                              // nothing said yet
+  off: 'flat',                                      // can only be listed
+  window: 'shut',                                   // in a window Ideas can't type into
+  ended: 'p-x',
+};
+// The same, in words, under a working agent's name.
+const DOING = {
+  think: 'Thinking', say: 'Writing to you', read: 'Reading', look: 'Looking at', edit: 'Editing', write: 'Writing',
+  search: 'Searching the code', list: 'Looking through files', websearch: 'Searching the web', webread: 'Reading a web page',
+  delegate: 'Handing work to another agent', plan: 'Planning', skill: 'Using a skill', plug: 'Using another program',
+  watch: 'Watching the output', wait: 'Waiting', dizzy: 'Summarising the conversation', oops: 'That didn’t work, trying again',
+  test: 'Running the tests', build: 'Building', install: 'Installing', gitlook: 'Checking what changed', commit: 'Committing',
+  push: 'Pushing', pull: 'Fetching', git: 'Working in git', delete: 'Deleting files', kill: 'Stopping a program',
+  net: 'Calling over the network', run: 'Running a command', serve: 'Running a server', lint: 'Checking the code',
+  format: 'Tidying the code', types: 'Checking types', ship: 'Deploying', inspect: 'Checking the system',
+  tidy: 'Moving files', db: 'In the database',
+};
+
+function lookFor(s, state) {
+  if (state === 'off') return LOOKS[s.ended ? 'ended' : s.resumable ? 'window' : 'off'];
+  if (state === 'asking') return LOOKS[s.long ? 'ask-long' : s.act in LOOKS ? s.act : 'ask'];
+  if (state === 'working') return LOOKS[s.act in LOOKS ? s.act : 'busy'] + (s.long ? ' x-sweat' + (s.long > 1 ? ' lid-tired' : '') : '');
+  return LOOKS[['done', 'asleep', 'new'].includes(s.act) ? s.act : 'rest'];
 }
 
 const CREW = ['#3584e4', '#2ec27e', '#ff7800', '#9141ac', '#e01b24', '#e5a50a', '#0f9aa8', '#d6417e'];
@@ -656,18 +736,18 @@ function renderAgents(data) {
     if (s.state === 'asking') asking++;
     if (s.state === 'working') working++;
     const colour = crewColour(s.id);
-    const mate = button('mate ' + state + (state !== 'off' && pale(colour) ? ' pale' : '') +
-                        (state === 'working' || state === 'asking' ? '' : ' shut'));
+    const mate = button('mate ' + state + (state !== 'off' && pale(colour) ? ' pale' : ''));
     mate.dataset.id = s.id;
     mate.style.setProperty('--c', colour);
     mate.style.setProperty('--i', i++);
     const top = el('span', 'mate-top');
-    top.append(eyes());          // the eyes say whether it's working; only the rest needs words
+    top.append(eyes(lookFor(s, state)));     // the eyes say what it's doing; only the rest needs words
     if (state === 'asking') top.append(el('span', 'mood', 'Needs you'));
     else if (state === 'off') top.append(el('span', 'mood', s.resumable ? 'In a window' : 'Listed only'));
     const title = s.title || (s.chat ? 'New chat' : s.name || s.folder);
     mate.append(top, el('b', 'mate-title', title));
     if (state === 'asking' && s.last) mate.append(el('span', 'mate-say', plain(s.last)));
+    else if (state === 'working' && DOING[s.act]) mate.append(el('span', 'mate-where', DOING[s.act] + (s.what ? ' ' + s.what : '')));
     else mate.append(el('span', 'mate-where', `${AGENT_NAMES[s.agent] || s.agent} in ${s.home ? 'your home folder' : folderName(s)}`));
     mate.setAttribute('aria-label', `${title}, ${STATE_TEXT[s.state] || s.state}`);
     mate.addEventListener('click', () => {
