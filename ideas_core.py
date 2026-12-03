@@ -30,6 +30,9 @@ DEFAULT_SETTINGS = {
     "agent": "claude",        # the agent picked in the header: opened there, and the one to-dos show a button for
     "modules_off": [],        # built-in list kinds turned off in Preferences: hidden, but their data is kept
     "modules_on": [],         # opt-in list kinds (OPT_IN_MODULES) turned on in Preferences
+    "remote": False,          # Remote Access (ideas_remote): reach the agents from your phone
+    "remote_reach": "anywhere",   # "anywhere" (a port opened on your router) or "lan" (this network only)
+    "remote_host": "",        # Remote Access: your public address or dynamic DNS name, if the router's isn't it
 }
 
 ITEM_DEFAULTS = {

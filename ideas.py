@@ -6,12 +6,9 @@ Everything lives in one JSON file (~/.local/share/ideas/data.json).
 """
 
 import datetime as dt
-import glob
-import json
 import locale
 import re
 import os
-import shlex
 import shutil
 import sys
 import threading
@@ -31,8 +28,12 @@ import ideas_git as gitx  # noqa: E402
 import ideas_icloud as icloud  # noqa: E402
 import ideas_orders as orders  # noqa: E402
 import ideas_presence as presence  # noqa: E402
+import ideas_qr as qr  # noqa: E402
+import ideas_remote as remote  # noqa: E402
 import ideas_teams as teams  # noqa: E402
 import ideas_track as track  # noqa: E402
+from ideas_agents import (AGENTS, LAUNCHERS, TERMINALS, TERMINAL_SCRIPT, agent_argv, detect_agents,  # noqa: E402
+                          detect_launchers, login_shell_facts)
 
 APP_ID = "io.github.voidrlm.Ideas"
 APP_NAME = "Ideas"
@@ -92,6 +93,8 @@ def build_css():
     .pkg-error { color: var(--error-color); }
     .pkg-done { opacity: 0.55; }
     .pkg-hint { margin: 2px 6px 4px 6px; }
+    frame.qr-frame { border-radius: 14px; border: none; background: white; padding: 0; }
+    frame.qr-frame > picture { border-radius: 14px; }
     .expense-amount { font-feature-settings: "tnum"; font-weight: 700; }
     .month-total { font-feature-settings: "tnum"; }
     .wallet-in { color: var(--success-color); }
@@ -157,150 +160,14 @@ def spawn(argv, cwd=None):
 # ---------------------------------------------------------------- Claude Code
 
 
-# The coding agents a to-do can be sent to.  Each runs in a terminal in the list's folder.
-AGENTS = {
-    "claude": {"name": "Claude Code", "icon": "claude-symbolic", "color": "#d97757"},
-    "codex": {"name": "Codex", "icon": "codex-symbolic", "color": "#10a37f"},
-    # Claude Code, with OpenRouter as the model provider (any OpenRouter model: IDEAS_OPENROUTER_MODEL)
-    "openrouter": {"name": "OpenRouter", "icon": "openrouter-symbolic", "color": "#6467f2"},
-}
-OPENROUTER_URL = "https://openrouter.ai/api"
-
-# What the header buttons can open in a list's folder: the agents above, plus ones that to-dos
-# can't be sent to (yet).  In the order the buttons are shown.
-LAUNCHERS = {
-    "claude": AGENTS["claude"],
-    "opencode": {"name": "OpenCode", "icon": "opencode-symbolic", "color": None},
-    "codex": AGENTS["codex"],
-    "openrouter": AGENTS["openrouter"],
-}
-
-
-def find_program(name, extra=()):
-    """A program on PATH or in the usual per-user install places (apps started from the desktop
-    often don't have ~/.local/bin and friends on PATH)."""
-    home = os.path.expanduser("~")
-    places = [shutil.which(name), *extra,
-              *(os.path.join(home, d, name) for d in (".local/bin", ".npm-global/bin", ".bun/bin", ".volta/bin",
-                                                      ".cargo/bin", "bin")),
-              *sorted(glob.glob(os.path.join(home, ".nvm/versions/node/*/bin", name)), reverse=True),
-              os.path.join("/usr/local/bin", name)]
-    return next((p for p in places if p and os.access(p, os.X_OK)), None)
-
-
-def find_claude():
-    return find_program("claude", [os.path.expanduser("~/.claude/local/claude")])
-
-
-def find_codex():
-    return find_program("codex")
-
-
-def find_opencode():
-    return find_program("opencode", [os.path.expanduser("~/.opencode/bin/opencode")])
-
-
-def detect_launchers(agents):
-    """{launcher: program path} for what can be opened in a folder.  agents: detect_agents()."""
-    found = dict(agents)
-    opencode = find_opencode()
-    if opencode:
-        found["opencode"] = opencode
-    return {key: found[key] for key in LAUNCHERS if key in found}
-
-
-def login_shell_facts():
-    """What a login shell knows that the desktop may not: where codex is, and whether an
-    OpenRouter key is set (only whether: the key itself isn't read here).  Slow-ish: run it in the background."""
-    try:
-        import subprocess
-        r = subprocess.run(["bash", "-lc", 'command -v codex; echo "--"; [ -n "$OPENROUTER_API_KEY" ] && echo key'],
-                           capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
-        before, _, after = r.stdout.partition("--")
-        codex = before.strip().splitlines()[-1] if before.strip() else None
-        return {"codex": codex if codex and os.access(codex, os.X_OK) else None, "openrouter_key": "key" in after}
-    except Exception:
-        return {"codex": None, "openrouter_key": False}
-
-
-def detect_agents(shell=None):
-    """{agent: program path} for the agents that can be used.  shell: login_shell_facts(), if known."""
-    shell = shell or {}
-    found = {}
-    claude = find_claude()
-    if claude:
-        found["claude"] = claude
-    codex = find_codex() or shell.get("codex")
-    if codex:
-        found["codex"] = codex
-    if claude and (os.environ.get("OPENROUTER_API_KEY") or shell.get("openrouter_key")):
-        found["openrouter"] = claude
-    return found
-
-
-# How to run a command in a new window, per terminal.  The command itself cds into the
-# folder, so terminals without a working-directory option work too.
-TERMINALS = [
-    ("ptyxis", ["--new-window", "--"]),
-    ("gnome-terminal", ["--"]),
-    ("kgx", ["--"]),
-    ("kitty", []),
-    ("foot", []),
-    ("wezterm", ["start", "--"]),
-    ("alacritty", ["-e"]),
-    ("konsole", ["-e"]),
-    ("xterm", ["-e"]),
-    ("xdg-terminal-exec", []),
-]
-
-# Runs in the terminal: cd into the folder, set up OpenRouter if asked, run the agent, note when it
-# exits (also if the window is closed), then stay in a shell in that folder instead of closing.
-# The OpenRouter key is taken from the environment here, so it never appears on a command line.
-TERMINAL_SCRIPT = (
-    'cd "$1" || exit 1; m="$2"; mode="$3"; shift 3; '
-    'if [ "$mode" = openrouter ]; then '
-    '  if [ -z "$OPENROUTER_API_KEY" ]; then echo "OPENROUTER_API_KEY is not set in this shell."; '
-    '  else export ANTHROPIC_BASE_URL=' + OPENROUTER_URL + ' ANTHROPIC_AUTH_TOKEN="$OPENROUTER_API_KEY" ANTHROPIC_API_KEY=""; '
-    '    [ -n "$IDEAS_OPENROUTER_MODEL" ] && export ANTHROPIC_MODEL="$IDEAS_OPENROUTER_MODEL" '
-    'ANTHROPIC_DEFAULT_SONNET_MODEL="$IDEAS_OPENROUTER_MODEL" ANTHROPIC_DEFAULT_OPUS_MODEL="$IDEAS_OPENROUTER_MODEL" '
-    'ANTHROPIC_DEFAULT_HAIKU_MODEL="$IDEAS_OPENROUTER_MODEL" ANTHROPIC_SMALL_FAST_MODEL="$IDEAS_OPENROUTER_MODEL"; fi; '
-    'fi; '
-    'trap \'[ -n "$m" ] && touch "$m"; exit 129\' HUP TERM; '
-    '"$@"; [ -n "$m" ] && touch "$m"; trap - HUP TERM; exec "${SHELL:-bash}" -l'
-)
-
-
-def agent_argv(agent, program, prompt, extra_dirs=(), images=(), marker=None):
-    """The command line that starts `agent` on `prompt`.
-
-    marker: path prefix; "<marker>.done" is touched when the agent finishes its turn.
-    prompt None: just open the agent, with nothing to do yet.
-    """
-    if prompt is None:
-        return [program]
-    done = marker + ".done" if marker else None
-    if agent == "codex":
-        argv = [program]
-        if done:    # Codex runs `notify` after each turn, with a JSON description as the last argument
-            argv += ["-c", "notify=" + json.dumps(["bash", "-c", 'touch "$0"', done])]
-        if images:
-            argv += ["--image", ",".join(images)]
-        return argv + ["--", prompt]
-    argv = [program]        # Claude Code (directly, or through OpenRouter)
-    if done:
-        hook = {"type": "command", "command": "touch " + shlex.quote(done)}
-        argv += ["--settings", json.dumps({"hooks": {"Stop": [{"hooks": [hook]}]}})]
-    for d in extra_dirs:
-        argv += ["--add-dir", d]
-    return argv + ["--", prompt]      # "--" ends options: --add-dir takes several values, and prompts may start with "-"
-
-
-def launch_agent(agent, folder, prompt, extra_dirs=(), images=(), marker=None, agents=None):
+def launch_agent(agent, folder, prompt, extra_dirs=(), images=(), marker=None, agents=None, in_tmux=False):
     """Open a terminal in `folder` running `agent` with `prompt` (None: just open it).  Returns an error or None.
 
     extra_dirs (where attached images live) let the agent read them; images are also attached
     directly where the agent supports it.  marker: path prefix; "<marker>.done" is touched when the
     agent finishes its turn and "<marker>.exit" when the command ends, so the app can tell how it went.
+    in_tmux: run it in Remote Access's tmux (ideas_remote), where your phone can see it and type into it;
+    closing the window then leaves it running.
     """
     name = LAUNCHERS[agent]["name"]
     if not folder or not os.path.isdir(folder):
@@ -317,7 +184,11 @@ def launch_agent(agent, folder, prompt, extra_dirs=(), images=(), marker=None, a
     argv = agent_argv(agent, program, prompt, extra_dirs, images, marker)
     exit_marker = marker + ".exit" if marker else ""
     mode = "openrouter" if agent == "openrouter" else "-"
-    cmd = [term[0], *term[1], "bash", "-lc", TERMINAL_SCRIPT, f"ideas-{agent}", folder, exit_marker, mode, *argv]
+    wrap = []
+    if in_tmux and remote.tmux_program():
+        wrap = remote.tmux_new_session(agent, folder)
+    cmd = [term[0], *term[1], *wrap, "bash", "-lc", TERMINAL_SCRIPT, f"ideas-{agent}", folder, exit_marker, mode,
+           *argv]
     try:
         spawn(cmd, cwd=folder)
     except GLib.Error as e:
@@ -683,6 +554,7 @@ class IdeasApp(Adw.Application):
 
         add("about", lambda *a: self._show_about())
         add("preferences", lambda *a: self._show_preferences(), accels=["<Control>comma"])
+        add("remote", lambda *a: self._show_remote())
         add("shortcuts", lambda *a: self._show_shortcuts(), accels=["<Control>question"])
         add("quit", lambda *a: self.quit(), accels=["<Control>q"])
         self.set_accels_for_action("window.close", ["<Control>w"])
@@ -712,6 +584,35 @@ class IdeasApp(Adw.Application):
         self.window.present()
         self.check_claude_runs()        # sessions that finished while Ideas was closed
         self.window.sync_keep_active()  # Keep me Available after a restart, if it's on
+        self.sync_remote()              # Remote Access after a restart, if it's on
+
+    # -- Remote Access
+
+    def remote_on(self):
+        """Whether agents are opened in Remote Access's tmux, where the phone can reach them."""
+        return bool(self.store.settings.get("remote")) and bool(remote.tmux_program())
+
+    def sync_remote(self, restart=False, done=None):
+        """Start or stop the Remote Access service to match its switch."""
+        on = bool(self.store.settings.get("remote"))
+        reach = self.store.settings.get("remote_reach") or "anywhere"
+        host = (self.store.settings.get("remote_host") or "").strip() if reach == "anywhere" else ""
+
+        def work():
+            if not on:
+                if remote.status()["running"]:
+                    remote.stop()
+            else:
+                if restart:
+                    remote.stop()
+                remote.start(DATA_FILE, reach, host)
+
+        def finished(res):
+            if isinstance(res, Exception) and self.window in self.get_windows():
+                self.window.toast(f"Remote Access: {res}")
+            if done:
+                done()
+        in_background(work, finished)
 
     def _got_shell_facts(self, facts):
         agents = detect_agents(facts if isinstance(facts, dict) else None)
@@ -807,6 +708,10 @@ class IdeasApp(Adw.Application):
         d.add(page)
         d.present(self.window)
 
+    def _show_remote(self):
+        self.activate()
+        RemoteDialog(self.window).present(self.window)
+
     def _set_module(self, kind, on):
         self.store.set_module(kind, on)
         if kind == "teams" and self.window:
@@ -816,7 +721,8 @@ class IdeasApp(Adw.Application):
         Adw.AboutDialog(
             application_name=APP_NAME, application_icon=APP_ID, version=VERSION, developer_name="Arjun",
             comments="Lists of ideas and to-dos with notes and images. Send a to-do to Claude Code, "
-                     "Codex or OpenRouter, commit and push a list's project folder, track packages and "
+                     "Codex or OpenRouter and follow it from your phone, commit and push a list's project folder, "
+                     "track packages and "
                      "keep a wallet of income and spending.",
             website="https://github.com/voidrlm/ideas",
         ).present(self.window)
@@ -989,12 +895,17 @@ class MainWindow(Adw.ApplicationWindow):
         menu = Gio.Menu()
         menu.append("New List", "win.new-list")
         sec = Gio.Menu()
+        sec.append("Remote Access", "app.remote")
         sec.append("Preferences", "app.preferences")
         sec.append("Keyboard Shortcuts", "app.shortcuts")
         sec.append("About Ideas", "app.about")
         menu.append_section(None, sec)
         hb.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, tooltip_text="Main Menu",
                                    primary=True))
+        self.remote_btn = Gtk.Button(icon_name="phone-symbolic", action_name="app.remote",
+                                     tooltip_text="Remote Access: your agents on your phone")
+        self.remote_btn.update_property([Gtk.AccessibleProperty.LABEL], ["Remote Access"])
+        hb.pack_end(self.remote_btn)
         tv.add_top_bar(hb)
 
         self.sidebar_list = Gtk.ListBox(css_classes=["navigation-sidebar"])
@@ -2020,7 +1931,7 @@ class MainWindow(Adw.ApplicationWindow):
             self.toast("Link a folder to this list first (Edit List…)")
             return
         try:
-            err = launch_agent(agent, lst["folder"], None, agents=self.app.launchers)
+            err = launch_agent(agent, lst["folder"], None, agents=self.app.launchers, in_tmux=self.app.remote_on())
         except Exception as e:      # never fail silently: say what went wrong
             err = f"Couldn't start {LAUNCHERS[agent]['name']}: {e}"
         if err:
@@ -2041,7 +1952,8 @@ class MainWindow(Adw.ApplicationWindow):
             os.makedirs(self.store.claude_runs_dir, exist_ok=True)
             err = launch_agent(agent, lst["folder"], core.claude_prompt(items, lst["name"], self.store.image_path),
                                [self.store.images_dir] if images else (), images,
-                               marker=os.path.join(self.store.claude_runs_dir, run), agents=self.app.agents)
+                               marker=os.path.join(self.store.claude_runs_dir, run), agents=self.app.agents,
+                               in_tmux=self.app.remote_on())
         except Exception as e:      # never fail silently: say what went wrong
             err = f"Couldn't start {name}: {e}"
         if err:
@@ -3203,6 +3115,371 @@ class ItemDialog(Adw.Dialog):
         changes = {k: v for k, v in changes.items() if item.get(k) != v}
         if changes:
             self.store.update_item(self.item_id, **changes)
+
+
+# ===================================================================== Remote Access
+
+
+def qr_texture(text, scale=6, border=4):
+    """The QR code for `text`, black on white (also in dark mode, so every camera reads it)."""
+    m = qr.encode(text)
+    n = len(m)
+    rows = bytearray()
+    for y in range(-border, n + border):
+        line = bytearray()
+        for x in range(-border, n + border):
+            dark = 0 <= x < n and 0 <= y < n and m[y][x]
+            line += (b"\x00\x00\x00" if dark else b"\xff\xff\xff") * scale
+        rows += bytes(line) * scale
+    size = (n + 2 * border) * scale
+    return Gdk.MemoryTexture.new(size, size, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(bytes(rows)), size * 3)
+
+
+def seen_label(ts):
+    if not ts:
+        return ""
+    minutes = (dt.datetime.now().timestamp() - ts) / 60
+    if minutes < 2:
+        return "Active now"
+    return "Last active " + (ago(dt.datetime.fromtimestamp(ts).isoformat(timespec="seconds")) or "a while ago")
+
+
+class RemoteDialog(Adw.Dialog):
+    """Remote Access: turn it on, link a phone by scanning a QR code, see and unlink linked devices.
+
+    While this is open (and Remote Access is ready) a pairing code is open; it changes every minute and
+    stops working when the dialog closes, like WhatsApp's Linked Devices.
+    """
+
+    REFRESH = 2             # seconds between looks at the service
+    CODE_EVERY = 60         # seconds a pairing code is shown before a new one replaces it
+
+    def __init__(self, win):
+        super().__init__(title="Remote Access", content_width=460)
+        self.win = win
+        self.app = win.app
+        self.store = win.store
+        self.code = None
+        self.code_at = 0
+        self.code_url = None
+        self.known = {d["id"] for d in remote.devices()}
+        tv, body = dialog_frame(self)
+        self.set_child(None)
+        self.toasts = Adw.ToastOverlay(child=tv)
+        self.set_child(self.toasts)
+
+        intro = Gtk.Label(wrap=True, xalign=0, css_classes=["dim-label"],
+                          label="Watch Claude Code and Codex work and type to them from your phone, wherever you are. "
+                                "Scan the code below with your phone's camera to link it.")
+        body.append(intro)
+
+        g = Adw.PreferencesGroup()
+        self.switch = Adw.SwitchRow(title="Remote Access", active=bool(self.store.settings.get("remote")))
+        self.switch.connect("notify::active", self._on_switch)
+        g.add(self.switch)
+        self.reach = Adw.ComboRow(title="Reach", model=Gtk.StringList.new(list(remote.REACHES.values())))
+        keys = list(remote.REACHES)
+        cur = self.store.settings.get("remote_reach") or "anywhere"
+        self.reach.set_selected(keys.index(cur) if cur in keys else 0)
+        self.reach.connect("notify::selected", self._on_reach)
+        g.add(self.reach)
+        self.host_row = Adw.EntryRow(title="Public Address (optional)", show_apply_button=True,
+                                     text=self.store.settings.get("remote_host") or "",
+                                     tooltip_text="Your home's public IP address or a dynamic DNS name (like "
+                                                  "myhome.duckdns.org). Leave it empty to use the one your router "
+                                                  "reports.")
+        self.host_row.connect("apply", self._on_host)
+        g.add(self.host_row)
+        self.status_row = Adw.ActionRow(title="Off", subtitle_selectable=True)
+        self.status_icon = Gtk.Image(icon_name="network-offline-symbolic")
+        self.status_row.add_prefix(self.status_icon)
+        self.copy_btn = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
+                                   tooltip_text="Copy Address")
+        self.copy_btn.connect("clicked", self._copy_address)
+        self.status_row.add_suffix(self.copy_btn)
+        g.add(self.status_row)
+        body.append(g)
+        self.reach_note = Gtk.Label(wrap=True, xalign=0, css_classes=["caption", "warning"], margin_start=6,
+                                    margin_end=6, margin_top=-10, selectable=True)
+        body.append(self.reach_note)
+
+        self.link_group = Adw.PreferencesGroup(title="Link a Device")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, halign=Gtk.Align.CENTER)
+        self.qr_frame = Gtk.Frame(halign=Gtk.Align.CENTER, css_classes=["qr-frame"])
+        self.qr = Gtk.Picture(can_shrink=False, halign=Gtk.Align.CENTER)
+        self.qr.update_property([Gtk.AccessibleProperty.LABEL], ["QR code to link a phone"])
+        self.qr_frame.set_child(self.qr)
+        box.append(self.qr_frame)
+        self.qr_hint = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, max_width_chars=44,
+                                 css_classes=["dim-label", "caption"])
+        box.append(self.qr_hint)
+        self.link_group.add(box)
+        body.append(self.link_group)
+
+        self.requests_group = Adw.PreferencesGroup(title="Asking to Link",
+                                                   description="Allow only a phone you're holding right now.")
+        self.requests_list = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        self.requests_group.add(self.requests_list)
+        body.append(self.requests_group)
+        self._requests_shown = None
+
+        self.devices_group = Adw.PreferencesGroup(title="Linked Devices")
+        unlink_all = Gtk.Button(label="Unlink All", css_classes=["flat", "destructive-action"],
+                                valign=Gtk.Align.CENTER)
+        unlink_all.connect("clicked", self._unlink_all)
+        self.devices_group.set_header_suffix(unlink_all)
+        self.unlink_all_btn = unlink_all
+        self.devices_list = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        self.devices_group.add(self.devices_list)
+        body.append(self.devices_group)
+
+        self.note = Gtk.Label(wrap=True, xalign=0, css_classes=["dim-label", "caption"])
+        body.append(self.note)
+        log_btn = Gtk.Button(label="Show Activity Log", css_classes=["flat"], halign=Gtk.Align.START,
+                             tooltip_text="Everything linked devices did: what they typed, from where, when")
+        log_btn.connect("clicked", self._open_log)
+        body.append(log_btn)
+
+        self._devices_shown = None
+        self.timer = GLib.timeout_add_seconds(self.REFRESH, self._tick)
+        self.connect("closed", self._on_closed)
+        self._tick()
+
+    # -- switching
+
+    def _on_switch(self, row, _p):
+        on = row.get_active()
+        if bool(self.store.settings.get("remote")) == on:
+            return
+        self.store.set_setting("remote", on)
+        if not on:
+            self._drop_code()
+        self.app.sync_remote(done=self._tick)
+        self._tick()
+
+    def _on_reach(self, row, _p):
+        reach = list(remote.REACHES)[row.get_selected()]
+        if (self.store.settings.get("remote_reach") or "anywhere") == reach:
+            return
+        self.store.set_setting("remote_reach", reach)
+        self._drop_code()
+        if self.store.settings.get("remote"):
+            self.app.sync_remote(restart=True, done=self._tick)
+        self._tick()
+
+    def _on_host(self, row):
+        host = re.sub(r"^https?://", "", row.get_text().strip()).split("/")[0].strip()
+        if ":" in host and not host.startswith("[") and host.count(":") == 1:
+            host = host.split(":")[0]           # the port is Remote Access's own
+        row.set_text(host)
+        if (self.store.settings.get("remote_host") or "") == host:
+            return
+        self.store.set_setting("remote_host", host)
+        self._drop_code()
+        if self.store.settings.get("remote"):
+            self.app.sync_remote(restart=True, done=self._tick)
+        self._tick()
+
+    def _copy_address(self, *_):
+        st = remote.status()
+        if st["url"]:
+            self.get_clipboard().set(st["url"])
+            self.toasts.add_toast(Adw.Toast(title="Address copied", timeout=2))
+
+    # -- the pairing code
+
+    def _drop_code(self):
+        if self.code:
+            self.code = None
+            try:
+                remote.close_pairing()
+            except OSError:
+                pass
+
+    def _on_closed(self, *_):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = None
+        self._drop_code()
+
+    # -- what's shown
+
+    def _tick(self):
+        on = bool(self.store.settings.get("remote"))
+        st = remote.status()
+        tmux = bool(remote.tmux_program())
+        self.host_row.set_visible(list(remote.REACHES)[self.reach.get_selected()] == "anywhere")
+
+        if not on:
+            title, sub, icon = "Off", "Turn it on to reach your agents from your phone", "network-offline-symbolic"
+        elif st["url"] and st["phase"] == "ready":
+            if st["public"]:
+                title, icon = "Ready, from anywhere", "network-transmit-receive-symbolic"
+            elif st["reach"] == "lan":
+                title, icon = "Ready on this Wi-Fi", "network-wireless-symbolic"
+            else:
+                title, icon = "Ready on this Wi-Fi only", "dialog-warning-symbolic"
+            sub = st["url"]
+        elif st["error"]:
+            title, sub, icon = "Not running", st["error"], "dialog-warning-symbolic"
+        else:
+            title, sub, icon = "Starting…", "", "content-loading-symbolic"
+        self.status_row.set_title(title)
+        self.status_row.set_subtitle(sub)
+        self.status_icon.set_from_icon_name(icon)
+        self.copy_btn.set_visible(bool(on and st["url"]))
+
+        ready = on and bool(st["lan_url"]) and st["phase"] == "ready"
+        self.link_group.set_visible(on)
+        now = dt.datetime.now().timestamp()
+        # Linking happens on your own Wi-Fi (the computer refuses it from anywhere else), so the code holds
+        # the address on this network; once linked, the phone moves to the one that works from anywhere.
+        if ready and (not self.code or self.code_url != st["lan_url"] or now - self.code_at > self.CODE_EVERY):
+            try:
+                self.code = remote.open_pairing()
+                self.code_at, self.code_url = now, st["lan_url"]
+                self.qr.set_paintable(qr_texture(remote.pairing_link(st["lan_url"], self.code)))
+            except (OSError, ValueError) as e:
+                self.code = None
+                self.qr_hint.set_label(f"Couldn't make a code: {e}")
+        if not ready:
+            self._drop_code()
+            self.qr.set_paintable(None)
+        self.qr_frame.set_visible(ready)
+        if ready:
+            hint = ("With your phone on the same Wi-Fi as this computer, point its camera at the code and open the "
+                    "link. The code works once and changes every minute. The phone first warns that the connection "
+                    "isn't private: this computer made its own certificate, so tap Advanced or Show Details and go "
+                    "on. Then allow the phone here, and install the certificate it's given.")
+        elif on and st["error"]:
+            hint = "The code appears once Remote Access is reachable."
+        else:
+            hint = "The code appears in a moment…"
+        self.qr_hint.set_label(hint)
+
+        self._show_requests()
+        self._show_devices()
+        notes = []
+        if on and not tmux:
+            notes.append("Install tmux to reach your agents: Remote Access runs the agents Ideas opens inside tmux "
+                         "(sudo dnf install tmux, or sudo apt install tmux).")
+        elif on:
+            notes.append("The agents Ideas opens now run inside tmux, so your phone can see them, and closing their "
+                         "window leaves them working. Bring one back with “tmux -L ideas attach”. Agents started in "
+                         "a plain terminal can only be listed.")
+        self.reach_note.set_label(st["note"] if on else "")
+        self.reach_note.set_visible(bool(on and st["note"]))
+        if on and st["public"] and not st["host"]:
+            notes.append("Your internet provider may change your public address now and then; a dynamic DNS "
+                         "name under Public Address keeps the link working when it does.")
+        if on and st["fingerprint"]:
+            notes.append(f"Certificate fingerprint (SHA-256): {st['fingerprint'][:23]}…")
+        self.note.set_label(" ".join(notes))
+        self.note.set_visible(bool(notes))
+        return True
+
+    def _show_requests(self):
+        try:
+            reqs = remote.link_requests()
+        except OSError:
+            reqs = []
+        reqs = [r for r in reqs if r["status"] == "pending" or (r["status"] == "approved" and r["password"])]
+        shown = [(r["id"], r["status"], r["taken"]) for r in reqs]
+        self.requests_group.set_visible(bool(reqs))
+        if shown == self._requests_shown:
+            return
+        self._requests_shown = shown
+        while (child := self.requests_list.get_first_child()):
+            self.requests_list.remove(child)
+        for r in reqs:
+            if r["status"] == "pending":
+                row = Adw.ActionRow(title=r["name"], subtitle=f"From {r['ip']} on your network · wants to link")
+                row.add_prefix(Gtk.Image(icon_name="phone-symbolic"))
+                deny = Gtk.Button(label="Deny", valign=Gtk.Align.CENTER)
+                deny.connect("clicked", lambda _b, rid=r["id"]: self._answer(rid, False))
+                allow = Gtk.Button(label="Allow", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
+                allow.connect("clicked", lambda _b, rid=r["id"]: self._answer(rid, True))
+                row.add_suffix(deny)
+                row.add_suffix(allow)
+            else:
+                row = Adw.ActionRow(title=f"Install password for {r['name']}",
+                                    subtitle="Type it on the phone when it installs its certificate. It's shown "
+                                             "only here." if not r["taken"] else
+                                             "Certificate downloaded: type this when the phone asks.")
+                row.add_prefix(Gtk.Image(icon_name="dialog-password-symbolic"))
+                pw = Gtk.Label(label=r["password"], selectable=True, css_classes=["title-2", "monospace"],
+                               valign=Gtk.Align.CENTER)
+                row.add_suffix(pw)
+            self.requests_list.append(row)
+
+    def _answer(self, rid, allow):
+        try:
+            if allow:
+                remote.approve_request(rid)
+            else:
+                remote.deny_request(rid)
+        except (remote.Problem, OSError) as e:
+            self.toasts.add_toast(Adw.Toast(title=str(e)))
+        self._requests_shown = None
+        self._show_requests()
+
+    def _open_log(self, *_):
+        if not os.path.exists(remote.AUDIT):
+            self.toasts.add_toast(Adw.Toast(title="Nothing has happened yet", timeout=2))
+            return
+        Gtk.FileLauncher.new(Gio.File.new_for_path(remote.AUDIT)).launch(self.win, None, None)
+
+    def _unlink_all(self, *_):
+        d = Adw.AlertDialog(heading="Unlink Every Device?",
+                            body="None of them can reach this computer any more until you link it again.")
+        d.add_response("cancel", "Cancel")
+        d.add_response("unlink", "Unlink All")
+        d.set_response_appearance("unlink", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def done(_d, resp):
+            if resp == "unlink":
+                remote.unlink_all()
+                self._devices_shown = None
+                self._show_devices()
+        d.connect("response", done)
+        d.present(self)
+
+    def _show_devices(self):
+        devs = remote.devices()
+        shown = [(d["id"], d["name"], seen_label(d["seen"]), d["ip"]) for d in devs]
+        self.unlink_all_btn.set_visible(len(devs) > 1)
+        if shown == self._devices_shown:
+            return
+        new = [d for d in devs if d["id"] not in self.known]
+        self.known |= {d["id"] for d in devs}
+        if new:
+            self.code = None        # that code is used up: show a fresh one for another device
+        self._devices_shown = shown
+        while (child := self.devices_list.get_first_child()):
+            self.devices_list.remove(child)
+        if not devs:
+            self.devices_list.append(Adw.ActionRow(title="No devices linked yet", css_classes=["dim-label"]))
+        for d in devs:
+            seen = seen_label(d["seen"]) or "Not connected yet"
+            row = Adw.ActionRow(title=d["name"] or "Phone",
+                                subtitle=f"{seen} · from {d['ip']}" if d["seen"] and d["ip"] else seen)
+            row.add_prefix(Gtk.Image(icon_name="phone-symbolic"))
+            btn = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
+                             tooltip_text="Unlink")
+            btn.connect("clicked", lambda _b, dev=d: self._unlink(dev))
+            row.add_suffix(btn)
+            self.devices_list.append(row)
+
+    def _unlink(self, dev):
+        try:
+            remote.unlink(dev["id"])
+        except OSError as e:
+            self.toasts.add_toast(Adw.Toast(title=f"Couldn't unlink it: {e}"))
+            return
+        self._devices_shown = None
+        self._show_devices()
+        self.toasts.add_toast(Adw.Toast(title=f"Unlinked {dev['name']}. It can't reach this computer any more.",
+                                        timeout=3))
 
 
 def main():

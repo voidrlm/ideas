@@ -14,7 +14,7 @@ to [Claude Code](https://claude.com/claude-code) with one click. It's ticked off
 ![Linux](https://img.shields.io/badge/platform-Linux-informational)
 [![Latest release](https://img.shields.io/github/v/release/voidrlm/ideas)](https://github.com/voidrlm/ideas/releases)
 
-[Install](#install) · [Features](#features) · [Claude Code](#send-to-claude-code) · [Keyboard](#keyboard-and-command-line) · [FAQ](#faq)
+[Install](#install) · [Features](#features) · [Claude Code](#send-to-claude-code) · [Remote Access](#remote-access) · [Keyboard](#keyboard-and-command-line) · [FAQ](#faq)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/ideas-dark.png">
@@ -53,9 +53,9 @@ cd ideas && ./install.sh
 
 | Distribution | Packages |
 |---|---|
-| Fedora | `sudo dnf install python3-gobject gtk4 libadwaita git` |
-| Ubuntu / Debian | `sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 git` |
-| Arch | `sudo pacman -S python-gobject gtk4 libadwaita git` |
+| Fedora | `sudo dnf install python3-gobject gtk4 libadwaita git tmux openssl` |
+| Ubuntu / Debian | `sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 git tmux openssl` |
+| Arch | `sudo pacman -S python-gobject gtk4 libadwaita git tmux openssl` |
 
 </details>
 
@@ -65,6 +65,7 @@ cd ideas && ./install.sh
 - **Fast capture.** Type and press <kbd>Enter</kbd>. `!`, `!!` or `!!!` set the priority, and `#ListName` files the to-do in another list.
 - **Notes and images.** Paste screenshots with <kbd>Ctrl</kbd>+<kbd>V</kbd>, drag and drop images, or add them from a folder.
 - **Send to Claude Code, Codex or OpenRouter.** Link a list to a project folder, pick an agent in the header, and every to-do gets a button that sends it there. [More below](#send-to-claude-code).
+- **Remote Access: your agents on your phone.** Scan a QR code, like WhatsApp Web, and your phone can watch Claude Code and Codex work and type to them from anywhere: prompts, Enter, Esc, the arrow keys, answers to their questions. It can start a new agent in any of your projects too. [More below](#remote-access).
 - **Commit and push.** A list whose folder holds a git repository (the folder itself or any subfolder) shows a push button, highlighted when there is work to push. It commits with a generated message and pushes, even across several repositories in one folder.
 - **Shopping, with package tracking.** A built-in Shopping list holds what to buy and the packages on their way. **Fetch All** brings in your Walmart, AliExpress and Amazon orders that haven't arrived yet; or paste a tracking number and it's recognised (OnTrac, UPS, USPS, FedEx, DHL, Amazon). [More below](#shopping-and-packages).
 - **Wallet.** A built-in list of money in and out: type “Lunch 12.50” for spending or “Salary +2000” for income. It shows your total income, spending and balance above the entries.
@@ -73,7 +74,7 @@ cd ideas && ./install.sh
 - **Teams.** Turn it on in Preferences and every Teams chat with unread messages shows up, with what was said, **without being marked as read**, and a **Keep Me Available** switch stops Teams showing you as Away. [More below](#teams).
 - **iCloud Reminders.** Turn it on in Preferences and the reminders still to do on your iPhone come in, grouped by their iCloud list, with due dates. A reminder you complete on your phone is ticked off here. It uses your Chrome sign-in and only reads. [More below](#icloud-reminders).
 - **Undo** for deletes and completions, and a full set of keyboard shortcuts.
-- **Private.** Everything is kept in one JSON file on your computer. No account, no cloud. Ideas only goes online when you press a button: Fetch All for your Walmart, AliExpress and Amazon orders, the refresh button for OnTrac package status, and Fetch in Canvas, Teams or Reminders. Nothing is fetched on its own, and nothing keeps running once Ideas is closed, except Keep Me Available in the Teams list while you have it on.
+- **Private.** Everything is kept in one JSON file on your computer. No account, no cloud. Ideas only goes online when you press a button: Fetch All for your Walmart, AliExpress and Amazon orders, the refresh button for OnTrac package status, and Fetch in Canvas, Teams or Reminders. Nothing is fetched on its own, and nothing keeps running once Ideas is closed, except Keep Me Available in the Teams list and Remote Access while you have them on.
 
 ## Send to Claude Code
 
@@ -108,6 +109,81 @@ to-do simply stays open. Sessions that finish while Ideas is closed are picked u
 
 This needs the [`claude`](https://claude.com/claude-code) command and a terminal: Ptyxis, GNOME Terminal,
 Console, kitty, foot, WezTerm, Alacritty, Konsole or xterm.
+
+## Remote Access
+
+Watch your coding agents and talk to them from your phone, wherever you are.
+
+1. Press the phone button at the top of the sidebar (or **Main Menu → Remote Access**) and turn on **Remote Access**.
+2. **At home, on the same Wi-Fi**, point your phone's camera at the QR code and open the link. The phone warns
+   that the connection isn't private (see below): go on.
+3. Ideas asks whether to let that phone link: press **Allow**. It then shows an **install password**.
+4. The phone downloads a certificate of its own. Install it (iPhone: Settings → *Profile Downloaded* →
+   Install; Android: open the file, *VPN & app user certificate*) and type the install password from your
+   computer. Press **I've Installed It**. The phone is linked from then on, wherever it is.
+5. Your phone lists the agents running on your computer. Tap one to see its screen as it changes, type a
+   prompt, or use the keys under it: **Esc**, **⏎**, **↑ ↓**, **1 2 3** for Claude's questions, **Tab**, **Ctrl C**.
+   **＋** starts Claude Code, Codex or OpenRouter in any list's project folder, with or without a prompt.
+
+**Your computer is the server.** Nothing sits in between: no relay, no account, no cloud. Ideas serves
+the phone's page itself over HTTPS (TLS 1.3 only) on port 47800, with a certificate your computer makes
+for itself with `openssl`. No authority vouches for that certificate, so your phone warns that the connection
+isn't private: tap **Advanced** / **Show Details** and go on. That warning isn't what protects you; the
+phone's own certificate is (below).
+
+**Reach.**
+
+- *Anywhere* (the default) asks your router to open port 47800 to your computer (UPnP, which most home
+  routers have on) and puts your public address in the QR code, so the link works from any network.
+  - If your router doesn't do UPnP, forward TCP port 47800 to your computer in the router's settings
+    and type your public IP address, or better a free dynamic DNS name (DuckDNS, No-IP…), under
+    **Public Address**. Your provider may change your public IP now and then; a DNS name keeps the link working.
+  - If your internet provider shares one public address between customers (CGNAT, common on mobile
+    and some fibre connections), nothing from outside can reach your computer; the dialog says so, and
+    it works on your Wi-Fi only. Ask your provider for a public IP address to fix that.
+  - Some routers can't open their own public address from inside your home: if the page doesn't load
+    while your phone is on your Wi-Fi, scan with Wi-Fi off.
+- *Same Wi-Fi only* uses your computer's local address and opens nothing on the router.
+
+**How it reaches the agents.** With Remote Access on, the agents Ideas opens run inside
+[tmux](https://github.com/tmux/tmux), on a tmux server of their own (`tmux -L ideas`, so your own tmux is
+untouched): the terminal window looks the same, and the phone can read the screen and type into it. Closing
+the window leaves the agent working; `tmux -L ideas attach` brings it back. Agents you start yourself inside
+your own tmux show up on the phone too. Agents running in a plain terminal are listed but can't be read
+or typed into: no program can do that to another terminal. To scroll in a window, use the mouse wheel; hold
+<kbd>Shift</kbd> to select text.
+
+**Security.** Remote Access can type into your terminals, so it's locked down:
+
+- **Every phone proves who it is with a certificate of its own**, checked during the TLS handshake. Your
+  computer keeps a small certificate authority of its own (its key never leaves `~/.local/share/ideas/remote`,
+  readable by you alone) and signs one certificate per linked phone. The phone keeps that certificate's key
+  in its key store, which doesn't let it out, not even to the page.
+- **From the internet, nothing without a linked phone's certificate gets past the TLS handshake**: not the
+  page, not a login form, not an error message. There's no password to guess and no session to steal.
+  Someone who pretends to be your computer (on hotel Wi-Fi, say) gets nothing they can use: the
+  certificate check is tied to that one connection, so it can't be passed on to your real computer.
+- **Linking only works on your own network**, only while the Remote Access dialog is open, with a
+  one-time code that changes every minute (it sits after the `#` in the address, which browsers never
+  send), and **only when you press Allow** on the computer. The certificate is handed out once; the password
+  that unlocks it is shown only on your computer's screen.
+- **Unlink** a device in the dialog (or **Unlink All**), or from the phone's own menu, and its certificate
+  stops working at once.
+- **Everything linked devices do is logged** (what they typed, which keys, what they started, from which
+  address) in `~/.local/share/ideas/remote/audit.log`: **Show Activity Log** in the dialog. Failed and
+  refused linking attempts are logged too. The dialog shows when and from where each device was last active.
+- Too many wrong linking codes pause linking for a while. One address can't hold more than a few
+  connections, so flooding it from one place doesn't lock you out. Slow or silent connections are dropped.
+- The page itself allows no scripts or connections to anywhere but your computer (a strict Content
+  Security Policy) and can't be framed by another site.
+- A phone can only reach the agents' terminals: start an agent in a folder you linked to a list, type
+  into agents Ideas started or that run in your own tmux, and end the ones Ideas started.
+
+Keep in mind that a linked phone can type anything into those terminals, the same as you at your keyboard,
+so treat it like your keyboard: lock it, and unlink it if you lose it.
+
+It keeps running when Ideas is closed (as the systemd user unit `ideas-remote`), until you turn it off.
+It needs `tmux` and `openssl`, which the installer adds. From a terminal, `python3 ideas_remote.py` shows its status.
 
 ## Commit and push
 
@@ -274,7 +350,8 @@ Your lists are kept in `~/.local/share/ideas` unless you delete that folder.
 ## Contributing
 
 Bug reports and pull requests are welcome. Ideas is plain Python with no build step:
-`ideas_core.py` holds the data model (no GTK), `ideas.py` the interface, `ideas_git.py` the
+`ideas_core.py` holds the data model (no GTK), `ideas.py` the interface, `ideas_agents.py` finding and starting the coding agents,
+`ideas_remote.py` Remote Access (with the phone's page in `remote_web/` and the QR code from `ideas_qr.py`), `ideas_git.py` the
 commit-and-push feature, `ideas_canvas.py` the Canvas reader, `ideas_teams.py` the Teams reader, `ideas_presence.py` Keep Me Available, `ideas_icloud.py` the iCloud Reminders reader, `ideas_track.py` carrier detection and package tracking
 (`python3 ideas_track.py <number>` shows what Ideas sees for a package). Run `./ideas` from a clone to try your changes.
 

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#1e1e1e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Ideas Remote">
+<title>Ideas Remote</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<!-- Not linked yet: how to link, waiting for you to allow it, installing the certificate -->
+<section id="pair" class="view center" hidden>
+  <img src="icon.svg" alt="" class="logo">
+  <h1 id="pair-title">Ideas Remote</h1>
+  <p id="pair-text">On your computer, open <b>Ideas → Remote Access</b> and scan the code with your phone's camera, while your phone is on the same Wi-Fi.</p>
+  <div id="pair-spin" class="spinner" hidden></div>
+  <div id="install" class="install" hidden>
+    <ol class="steps">
+      <li><a id="cert-link" class="btn accent" href="#" download="Ideas-Remote.p12">Download This Phone's Certificate</a></li>
+      <li id="install-how"></li>
+      <li>When it asks for a password, type the <b>install password shown on your computer</b>.</li>
+    </ol>
+    <button id="installed-btn" class="btn accent" type="button">I've Installed It</button>
+    <p class="dim small">The certificate is this phone's own key to your computer. It never leaves the phone, and nothing without it can get in.</p>
+  </div>
+</section>
+
+<!-- The agents on the computer -->
+<section id="list" class="view" hidden>
+  <header class="bar">
+    <div class="titles">
+      <h1>Agents</h1>
+      <div id="host" class="sub"></div>
+    </div>
+    <button id="new-btn" class="icon-btn accent" aria-label="Start an agent" title="Start an agent">＋</button>
+    <button id="menu-btn" class="icon-btn" aria-label="Menu" title="Menu">⋯</button>
+  </header>
+  <div id="offline" class="banner" hidden></div>
+  <main id="sessions" class="cards"></main>
+  <div id="empty" class="empty" hidden>
+    <p><b>No agents running.</b></p>
+    <p>Press ＋ to start Claude Code or Codex in one of your projects, or send a to-do from Ideas.</p>
+  </div>
+</section>
+
+<!-- One agent's screen -->
+<section id="term" class="view" hidden>
+  <header class="bar">
+    <button id="back-btn" class="icon-btn" aria-label="Back" title="Back">‹</button>
+    <div class="titles">
+      <h1 id="term-title"></h1>
+      <div class="sub"><span id="term-state" class="pill"></span> <span id="term-folder"></span></div>
+    </div>
+    <button id="fit-btn" class="icon-btn small" aria-label="Text size" title="Fit to screen / wrap lines">Aa</button>
+    <button id="term-menu-btn" class="icon-btn" aria-label="Menu" title="Menu">⋯</button>
+  </header>
+  <div id="term-offline" class="banner" hidden></div>
+  <div id="screen-wrap"><pre id="screen" class="screen"></pre></div>
+  <button id="jump" class="jump" hidden aria-label="Scroll to the end">↓</button>
+  <footer class="composer">
+    <div id="keys" class="keys">
+      <button data-key="esc">Esc</button>
+      <button data-key="enter">⏎</button>
+      <button data-key="up">↑</button>
+      <button data-key="down">↓</button>
+      <button data-key="1">1</button>
+      <button data-key="2">2</button>
+      <button data-key="3">3</button>
+      <button data-key="tab">Tab</button>
+      <button data-key="shift-tab">⇧Tab</button>
+      <button data-key="left">←</button>
+      <button data-key="right">→</button>
+      <button data-key="y">y</button>
+      <button data-key="n">n</button>
+      <button data-key="backspace">⌫</button>
+      <button data-key="ctrl-c" class="danger">Ctrl C</button>
+    </div>
+    <form id="send-form" class="send">
+      <textarea id="prompt" rows="1" placeholder="Message the agent…" autocomplete="off" autocapitalize="sentences" enterkeyhint="send"></textarea>
+      <button id="send-btn" type="submit" class="send-btn" aria-label="Send">➤</button>
+    </form>
+  </footer>
+</section>
+
+<!-- Start an agent -->
+<dialog id="new-dialog" class="sheet">
+  <form id="new-form" method="dialog">
+    <h2>Start an Agent</h2>
+    <label>Project
+      <select id="new-project" required></select>
+    </label>
+    <label>Agent
+      <select id="new-agent" required></select>
+    </label>
+    <label>What to do <span class="dim">(optional)</span>
+      <textarea id="new-prompt" rows="4" placeholder="Fix the failing test in…"></textarea>
+    </label>
+    <p id="new-hint" class="dim"></p>
+    <div class="row">
+      <button type="button" id="new-cancel" class="btn">Cancel</button>
+      <button type="submit" id="new-start" class="btn accent">Start</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Menus -->
+<dialog id="menu" class="sheet menu">
+  <div id="menu-items"></div>
+  <button type="button" class="btn" id="menu-close">Cancel</button>
+</dialog>
+
+<div id="toast" class="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
