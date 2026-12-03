@@ -648,13 +648,13 @@ const LOOKS = {
   write: 'm-type c-green p-spark e-wide',                   // a new file
   search: 'm-dart c-ice lid-squint',                      // through the code
   list: 'm-scan',                                   // round the folder
-  websearch: 'm-orbit c-globe e-wide',                      // round the world
-  webread: 'm-read c-globe lid-brow',                       // a page, one brow up
+  websearch: 'm-orbit c-blue e-wide',                      // round the world
+  webread: 'm-read c-blue lid-brow',                       // a page, one brow up
   delegate: 'm-apart c-odd',                              // handing work out, both ways
   plan: 'm-tick c-gold',                                   // down the checklist
   skill: 'p-star',
   plug: 'p-bolt',                             // off to another program
-  watch: 'm-follow c-matrix lid-low',                        // output going by
+  watch: 'm-follow c-green lid-low',                        // output going by
   wait: 'p-hour',                          // bored
   dizzy: 'p-spiral',                                // the conversation is being summarised
   oops: 'p-tiny c-red m-shake e-wide',                    // that failed
@@ -715,10 +715,8 @@ function lookFor(s, state) {
 
 const CREW = ['#3584e4', '#2ec27e', '#ff7800', '#9141ac', '#e01b24', '#e5a50a', '#0f9aa8', '#d6417e'];
 
-// The colour of each one's eyes (light middle, the colour, dark rim): one that stands out on its tile.
-const CREW_EYES = [['#ffe9a8', '#f0a11a', '#7a4a05'], ['#eedcff', '#9a5cf0', '#47208a'], ['#dff6ff', '#2aa5e8', '#0c4a78'],
-                   ['#f1ffc2', '#9bd61f', '#466a05'], ['#d5fff6', '#19b9a3', '#07564d'], ['#e2e5ff', '#5c63e8', '#23278a'],
-                   ['#ffe1d6', '#ff7350', '#8a2a12'], ['#dcffd9', '#35c46a', '#0c5e33']];
+// The colour of each one's eyes: light, and one that stands out on its tile.
+const CREW_EYES = ['#ffd45e', '#d9c2ff', '#a5e4ff', '#d3f26b', '#8ff0de', '#c3c7ff', '#ffc2ad', '#a4efb4'];
 
 function crewNumber(id) {
   let h = 7;
@@ -769,7 +767,7 @@ function renderAgents(data) {
     mate.dataset.id = s.id;
     mate.style.setProperty('--c', colour);
     mate.style.setProperty('--i', i++);
-    ['--iris-in', '--iris', '--iris-out'].forEach((name, k) => mate.style.setProperty(name, CREW_EYES[crewNumber(s.id)][k]));
+    mate.style.setProperty('--eye', CREW_EYES[crewNumber(s.id)]);
     const top = el('span', 'mate-top');
     const look = lookFor(s, state), was = lastLooks[s.id];
     const changed = was && was.look !== look && !calm.matches && visible('agents');
