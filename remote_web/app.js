@@ -44,6 +44,7 @@ let cols = 80;
 // ---------------------------------------------------------------- talking to the computer
 
 class Unlinked extends Error {}
+class Offline extends Error {}        // your computer can't be reached: it's off, or this phone has no signal
 
 async function api(path, body) {
   const opts = { cache: 'no-store', headers: { Authorization: 'Bearer ' + (store(KEY_STORE) || '') } };
@@ -56,10 +57,12 @@ async function api(path, body) {
   try {
     r = await fetch(path, opts);
   } catch (e) {
-    throw new Error("Can't reach your computer. Is it on, with Remote Access turned on?");
+    throw new Offline("Can't reach your computer. Is it on, with Remote Access turned on?");
   }
   const j = await r.json().catch(() => ({}));
   if (r.status === 401) { unlinked(); throw new Unlinked(j.error); }
+  // The relay answers for your computer when it's off (503, 504); 429 is Cloudflare's daily limit.
+  if ([429, 502, 503, 504].includes(r.status)) throw new Offline(j.error || "Can't reach your computer right now.");
   if (!r.ok) throw new Error(j.error || `Your computer answered ${r.status}`);
   return j;
 }
@@ -68,6 +71,7 @@ function unlinked(message) {
   linked = false;
   stopTimers();
   store(KEY_STORE, null);
+  forgetKept();                 // what was saved here for offline goes with the link
   show('pair');
   $('#pair-title').textContent = 'Ideas';
   $('#pair-text').textContent = message ||
@@ -158,6 +162,11 @@ async function checkLinked(justLinked) {
     openTab(store(TAB_STORE) || 'home');
   } catch (e) {
     if (e instanceof Unlinked) return;
+    if (e instanceof Offline && kept('app')) {      // linked before, and the lists are saved here: open them
+      linked = true;
+      openTab('home');
+      return;
+    }
     show('pair');
     $('#pair-text').textContent = e.message;
   }
@@ -256,7 +265,7 @@ function push(view, how) {
 }
 
 function back() {
-  const to = stack.pop() || store(TAB_STORE) || 'home';
+  const to = stack.pop() || store(TAB_STORE) || 'home', was = current;
   current = null;
   stopTimers();
   // A list closes back into the folder it came out of, if that's still in sight.
@@ -264,7 +273,11 @@ function back() {
   if (currentView === 'listv' && to === 'home') {
     $('#home').hidden = false;
     const folder = [...document.querySelectorAll('#drawer .folder')].find((f) => f.dataset.id === listId);
-    if (folderPlace(folder)) how = 'close';
+    if (placeFrom(folder, 'listv')) how = 'close';
+  } else if (currentView === 'chat' && to === 'agents' && was) {
+    $('#agents').hidden = false;
+    const slip = [...document.querySelectorAll('#sessions .slip')].find((f) => f.dataset.id === was.id);
+    if (placeFrom(slip, 'chat')) how = 'close';
   }
   // The phone's own Back swipe already slides the page: don't slide it a second time.
   show(to, Date.now() - edgeSwipe < 1500 ? null : how);
@@ -499,38 +512,58 @@ function folderName(s) {
 }
 
 let agentsDrawn = false;
+// What was last said, without the marks it was written with (**, `, #, code fences).
+function plain(text) {
+  return (text || '').replace(/```\w*/g, ' ').replace(/\*\*|`/g, '').replace(/^\s*(#+|>|[-*])\s+/gm, '').replace(/\s+/g, ' ').trim();
+}
+
+// Each agent is a slip, like the tickets on a kitchen rail: the band across the top says what it's doing
+// (and moves while it works), then what the conversation is, the last thing said, and on the stub where
+// it's working.  The last slip is blank: start a new one.
 function renderAgents(data) {
-  $('#host').textContent = `on ${data.host}`;
   const box = $('#sessions');
   keepBeat();
-  box.replaceChildren();
-  $('#empty').hidden = data.sessions.length > 0;
-  let asking = 0, i = 0;
+  const frag = document.createDocumentFragment();
+  $('#empty').hidden = true;
+  let asking = 0, working = 0, i = 0;
   for (const s of data.sessions) {
     const reach = s.control || s.direct;
     if (s.state === 'asking') asking++;
-    const card = button('card' + (reach ? '' : ' off'));
-    card.style.setProperty('--i', i++);
-    const body = el('div', 'card-body');
-    body.append(el('div', 'card-name', s.title || (s.chat ? 'New chat' : s.name || s.folder)));
-    const meta = el('div', 'card-meta');
-    if (reach) meta.append(el('span', 'state ' + s.state, STATE_TEXT[s.state] || s.state));
+    if (s.state === 'working') working++;
+    const slip = button('slip ' + (reach ? s.state : 'off'));
+    slip.dataset.id = s.id;
+    slip.style.setProperty('--i', i++);
+    const paper = el('span', 'slip-paper'), band = el('span', 'band'), body = el('span', 'slip-body'), stub = el('span', 'stub');
+    band.append(el('span', 'what', reach ? STATE_TEXT[s.state] || s.state : 'In a window'),
+                el('span', 'who', AGENT_NAMES[s.agent] || s.agent));
+    body.append(el('b', 'slip-title', s.title || (s.chat ? 'New chat' : s.name || s.folder)));
+    if (s.last) body.append(el('span', 'slip-last', plain(s.last)));
     const where = el('span', 'where');
-    where.append(icon('folder'), folderName(s));
-    meta.append(where);
-    if (!reach) meta.append(el('span', '', s.resumable ? 'Tap to continue it here' : 'Can only be listed'));
-    body.append(meta);
-    if (s.last) body.append(el('div', 'card-last', s.last));
-    const badge = el('div', 'badge ' + s.agent + (s.state === 'working' ? ' live' : s.state === 'asking' ? ' needs' : ''), AGENT_LETTER[s.agent] || '•');
-    card.append(badge, body);
-    card.addEventListener('click', () => {
-      if (reach) openSession(s);
+    where.append(icon('folder'), el('span', '', folderName(s)));
+    stub.append(where);
+    if (reach) stub.append(icon('next'));
+    else stub.append(el('span', '', s.resumable ? 'Tap to continue it here' : 'Can only be listed'));
+    paper.append(band, body, stub);
+    slip.append(paper);
+    slip.addEventListener('click', () => {
+      if (reach) openSession(s, slip);
       else if (s.resumable) takeOver(s);
       else toast('This one was started in a plain terminal, so it can only be listed.');
     });
-    box.append(card);
+    frag.append(slip);
   }
-  if (!agentsDrawn && data.sessions.length) {       // the first time, they arrive one after another
+  const blank = button('slip ghost', undefined, openNew);
+  blank.style.setProperty('--i', i);
+  const paper = el('span', 'slip-paper'), words = el('span', 'slip-body');
+  words.append(el('b', 'slip-title', data.sessions.length ? 'Start another' : 'No agents running'),
+               el('span', 'slip-last', 'Claude Code, Codex or OpenRouter, in your home folder or one of your projects.'));
+  paper.append(icon('plus'), words);
+  blank.append(paper);
+  frag.append(blank);
+  box.replaceChildren(frag);
+  const doing = [working ? `${working} working` : '', asking ? `${asking} need${asking === 1 ? 's' : ''} you` : ''].filter(Boolean);
+  $('#host').textContent = (doing.length ? doing.join(', ') + ', ' : '') + `on ${data.host}`;
+  if (!agentsDrawn) {            // the first time, they arrive one after another
     agentsDrawn = true;
     box.classList.add('stagger');
     setTimeout(() => box.classList.remove('stagger'), 1200);
@@ -579,8 +612,8 @@ function notify(title, body) {
 
 // ---------------------------------------------------------------- one agent
 
-function openSession(s) {
-  push('chat');
+function openSession(s, slip) {
+  push('chat', placeFrom(slip, 'chat') ? 'open' : 'push');     // the slip you pressed opens out to fill the screen
   current = s;
   msgs = []; lastN = 0; shownN = 0; pending = []; openSteps = new Set(); screenHash = ''; probe = 0;
   modelNow = effortNow = '';

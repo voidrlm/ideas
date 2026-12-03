@@ -1017,6 +1017,7 @@ class Devices:
 
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/lists.js": ("lists.js", "text/javascript; charset=utf-8"),
+          "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),      # keeps the page on the phone, for offline
           "/app.css": ("app.css", "text/css; charset=utf-8"),
           "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
           "/icon.svg": (os.path.join(HERE, "io.github.voidrlm.Ideas.svg"), "image/svg+xml")}

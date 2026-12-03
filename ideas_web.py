@@ -98,6 +98,7 @@ class App:
         self.undo = {}                      # device -> function that takes back its last delete
         self.busy = set()                   # what's being fetched right now
         self.notes = {}                     # kind -> (what the last fetch said, when)
+        self.sent = {}                      # ids of changes made offline that have arrived (so none lands twice)
 
     # ------------------------------------------------------------------ what's shown
 
@@ -241,9 +242,19 @@ class App:
         fn = getattr(self, "op_" + re.sub(r"[^a-z_]", "", name.replace(".", "_")), None)
         if not fn:
             raise Problem("This page is older than Ideas on your computer. Reload it.")
+        # A change made while the phone was offline carries an id of its own ("cid"): if the phone never
+        # heard that it arrived, it sends it again, and it mustn't be done twice.
+        cid = str(a.get("cid") or "")[:64]
         with self.lock:
+            if cid and cid in self.sent:
+                return {"ok": True, "again": True}
             self.store.reload()
-            return dict({"ok": True}, **(fn(device, a) or {}))
+            out = dict({"ok": True}, **(fn(device, a) or {}))
+            if cid:
+                self.sent[cid] = time.time()
+                for old in list(self.sent)[:-500]:
+                    del self.sent[old]
+            return out
 
     def _own_item(self, a, device=None):
         it = self.store.get_item(str(a.get("id") or ""))

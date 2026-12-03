@@ -48,8 +48,140 @@ function overdue(iso) {
   return !!iso && new Date(iso.length <= 10 ? iso + 'T23:59' : iso) < new Date();
 }
 
+// ---------------------------------------------------------------- away from your computer
+
+// When your computer can't be reached (it's off, or the phone has no signal), the lists show as they
+// were last seen: a copy of each is kept on this phone.  What you add, tick, edit or delete waits here
+// and is sent when your computer is back.  (Not the Wallet when it has a password: that stays locked up
+// on your computer.)
+const KEPT = 'ideas-kept:', WAITING = 'ideas-waiting';
+const WAITS = new Set(['add', 'done', 'update', 'delete']);     // the changes that can wait
+let away = false;               // showing what's kept, not what's there now
+let sending = false, saving = false, awayTold = false;
+
+function keep(key, data, sig) {
+  try { localStorage.setItem(KEPT + key, JSON.stringify({ at: Date.now(), sig: sig || '', data })); } catch (e) { /* full */ }
+}
+
+function kept(key) {
+  try { return JSON.parse(localStorage.getItem(KEPT + key) || 'null'); } catch (e) { return null; }
+}
+
+function waiting() {
+  try { return JSON.parse(localStorage.getItem(WAITING) || '[]'); } catch (e) { return []; }
+}
+
+function setWaiting(q) {
+  try { localStorage.setItem(WAITING, JSON.stringify(q)); } catch (e) { /* full */ }
+}
+
+function forgetKept() {
+  try {
+    for (const k of Object.keys(localStorage)) if (k.startsWith(KEPT) || k === WAITING) localStorage.removeItem(k);
+  } catch (e) { /* nothing kept */ }
+}
+
+function awayNote(since) {
+  const n = waiting().length, d = new Date(since);
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const when = d.toDateString() === new Date().toDateString() ? `at ${time}`
+    : `on ${d.toLocaleDateString([], { weekday: 'long' })} at ${time}`;
+  return `Your computer can’t be reached. This is how things stood ${when}. ` +
+    (n ? `${n} change${n === 1 ? '' : 's'} will be sent when it’s back.` : 'What you change will be sent when it’s back.');
+}
+
+function banner(box, text, calm) {
+  box.textContent = text;
+  box.classList.toggle('away', !!calm);
+  box.hidden = false;
+}
+
+function reached() {
+  away = false;
+  awayTold = false;
+}
+
+// A list with what's waiting laid over it: ticked, edited, gone, or (new ones) in a group of their own.
+function withWaiting(d) {
+  const q = waiting();
+  if (!q.length || !d || !d.sections) return d;
+  d = JSON.parse(JSON.stringify(d));
+  d.unsent = [];
+  for (const c of q) {
+    const a = c.args;
+    if (c.op === 'add') { if (a.list === d.id) d.unsent.push(c); continue; }
+    for (const sec of d.sections) {
+      const i = sec.items.findIndex((it) => it.id === a.id);
+      if (i < 0) continue;
+      const it = sec.items[i];
+      if (c.op === 'delete' || (c.op === 'update' && a.list && a.list !== d.id)) { sec.items.splice(i, 1); continue; }
+      if (c.op === 'done') it.done = !!a.done;
+      else for (const k of ['title', 'notes', 'priority', 'income']) if (k in a) it[k] = a[k];
+      if (c.op === 'update' && 'amount' in a && !isNaN(parseFloat(a.amount))) it.amount = parseFloat(a.amount);
+      it.unsent = true;
+    }
+  }
+  return d;
+}
+
+// It's back: send what waited, oldest first.  True when nothing is left waiting.
+async function sendWaiting() {
+  if (sending) return false;
+  sending = true;
+  let sent = 0, lost = 0;
+  try {
+    for (let c = waiting()[0]; c; c = waiting()[0]) {
+      try {
+        await api('api/op', { op: c.op, cid: c.cid, ...c.args });
+        sent++;
+      } catch (e) {
+        if (e instanceof Offline || e instanceof Unlinked) return false;
+        lost++;                 // changed or deleted on your computer meanwhile
+      }
+      setWaiting(waiting().filter((x) => x.cid !== c.cid));
+    }
+    return true;
+  } finally {
+    sending = false;
+    if (sent || lost) {
+      toast((sent ? `Sent ${sent} change${sent === 1 ? '' : 's'} to your computer.` : '') +
+            (lost ? ` ${lost} couldn’t be made: ${lost === 1 ? 'that one' : 'those'} had changed there.` : ''));
+    }
+  }
+}
+
+function later(name, args) {
+  const q = waiting();
+  q.push({ op: name, args, cid: Date.now().toString(36) + Math.random().toString(36).slice(2, 10) });
+  setWaiting(q);
+  away = true;
+  if (!awayTold) { awayTold = true; toast('Saved on this phone. It’ll be sent when your computer is back.'); }
+  if (visible('listv')) refreshList(); else if (visible('home')) refreshHome();
+  return { ok: true, later: true };
+}
+
+// Keep a copy of every list for when the computer can't be reached: one list each time the lists are
+// looked at, and only those that changed since their copy was made.
+async function saveForLater(d) {
+  if (saving || slow > 1) return;
+  for (const l of d.lists) {
+    if (l.kind === 'wallet' && l.locked) continue;
+    const sig = JSON.stringify(l), k = kept('list:' + l.id);
+    if (k && k.sig === sig) continue;
+    saving = true;
+    try {
+      const data = await api('api/list?id=' + encodeURIComponent(l.id));
+      keep('list:' + l.id, data.locked || (data.kind === 'wallet' && data.has_password) ? null : data, sig);
+    } catch (e) { saving = false; return; }     // next time
+    saving = false;
+    setTimeout(() => { if (homeData && !away) saveForLater(homeData); }, 700);      // then the next one
+    return;
+  }
+}
+
 // One change to the lists, then show how things stand now.
 async function op(name, args = {}, quiet = false) {
+  if (away && WAITS.has(name)) return later(name, args);
   try {
     const j = await api('api/op', { op: name, ...args });
     if (j.undo) toast(j.undo, () => op('undo'));
@@ -58,6 +190,7 @@ async function op(name, args = {}, quiet = false) {
     else if (visible('home')) await ($('#search').value.trim() ? runSearch() : refreshHome());
     return j;
   } catch (e) {
+    if (e instanceof Offline && WAITS.has(name)) return later(name, args);
     if (!(e instanceof Unlinked)) toast(e.message);
     return null;
   }
@@ -73,19 +206,32 @@ function openHome() {
 async function refreshHome() {
   clearTimeout(homeTimer);
   try {
-    const d = await api('api/app');
+    let d = await api('api/app');
+    if (waiting().length && await sendWaiting()) d = await api('api/app');
+    reached();
     $('#home-offline').hidden = true;
     currency = d.currency || currency;
     homeData = d;
+    keep('app', d);
     const seen = JSON.stringify(d);
     if (seen !== homeSeen) { homeSeen = seen; renderHome(d); }
+    saveForLater(d);
   } catch (e) {
     if (e instanceof Unlinked) return;
-    $('#home-offline').textContent = e.message;
-    $('#home-offline').hidden = false;
+    const k = e instanceof Offline ? kept('app') : null;
+    if (k && k.data) {
+      away = true;
+      currency = k.data.currency || currency;
+      homeData = k.data;
+      const seen = JSON.stringify(k.data);
+      if (seen !== homeSeen) { homeSeen = seen; renderHome(k.data); }
+      banner($('#home-offline'), awayNote(k.at), true);
+    } else {
+      banner($('#home-offline'), e.message);
+    }
   }
   checkUsage();
-  if (visible('home')) homeTimer = setTimeout(refreshHome, (document.hidden ? 30000 : 5000) * slow);
+  if (visible('home')) homeTimer = setTimeout(refreshHome, away ? 20000 : (document.hidden ? 30000 : 5000) * slow);
 }
 
 function chevron() {
@@ -104,12 +250,12 @@ function pale(hex) {
 // What a folder says under its name: the next thing in the list, and how much more there is.
 function folderWords(l) {
   if (l.kind === 'wallet') {
-    if (l.locked) return ['Locked', 'Open it with its password'];
-    return ['Left this month', l.spent ? `${money(l.spent)} spent` : 'Nothing spent yet'];
+    if (l.locked) return ['Locked', ''];
+    return ['Left this month', l.spent ? `${money(l.spent)} spent` : ''];
   }
   const more = [];
   if (l.peek_due) more.push((overdue(l.peek_due) ? 'Overdue, ' : 'Due ') + dayText(l.peek_due));
-  if (l.count > 1) more.push(`${more.length ? 'and ' : 'And '}${l.count - 1} more`);
+  if (l.count > 1) more.push(`${more.length ? 'and ' : '+'}${l.count - 1} more`);
   if (l.packages) more.push(`${l.packages} package${l.packages === 1 ? '' : 's'} on the way`);
   return [l.peek || (l.packages ? 'Nothing to buy' : 'Nothing to do'), more.join(', ')];
 }
@@ -193,11 +339,12 @@ async function newList() {
 
 // ---------------------------------------------------------------- one list
 
-// How far from the top and bottom of the screen a folder sits: where its list opens from, and closes to.
-function folderPlace(folder) {
-  const v = $('#listv');
+// How far from the top and bottom of the screen a folder (or an agent's slip) sits: where the screen
+// it opens into grows from, and shrinks back to.
+function placeFrom(folder, view) {
+  const v = $('#' + view);
   if (!folder) return false;
-  const tab = folder.querySelector('.ftab').getBoundingClientRect(), all = folder.getBoundingClientRect();
+  const tab = (folder.querySelector('.ftab') || folder).getBoundingClientRect(), all = folder.getBoundingClientRect();
   if (all.bottom < 40 || tab.top > innerHeight - 40) return false;
   v.style.setProperty('--ot', Math.max(0, tab.top) + 'px');
   v.style.setProperty('--ob', Math.max(0, innerHeight - all.bottom) + 'px');
@@ -213,7 +360,7 @@ function listColours(color) {
 
 function openList(id, name, color, folder) {
   listColours(color);
-  push('listv', folderPlace(folder) ? 'open' : 'push');     // the folder you pressed opens out to fill the screen
+  push('listv', placeFrom(folder, 'listv') ? 'open' : 'push');     // the folder you pressed opens out to fill the screen
   listId = id;
   listData = null; listSeen = ''; showDone = false; walletTab = 'wallet'; fetchNote = '';
   knownIds = null; counted = false;
@@ -235,23 +382,44 @@ async function refreshList() {
   if (!listId) return;
   const id = listId;
   let busy = false;
-  try {
-    const d = await api(`api/list?id=${encodeURIComponent(id)}${showDone ? '&done=1' : ''}`);
-    if (listId !== id) return;
-    $('#list-offline').hidden = true;
+  const draw = (d) => {
     currency = d.currency || currency;
-    listData = d;
+    listData = withWaiting(d);
+    const seen = JSON.stringify(listData) + walletTab + away;
+    if (seen !== listSeen) { listSeen = seen; renderList(listData); }
+  };
+  try {
+    const path = () => `api/list?id=${encodeURIComponent(id)}${showDone ? '&done=1' : ''}`;
+    let d = await api(path());
+    if (waiting().length && await sendWaiting()) d = await api(path());
+    if (listId !== id) return;
+    reached();
+    $('#list-offline').hidden = true;
     busy = !!(d.fetch && d.fetch.busy);
     if (d.fetch && d.fetch.note && d.fetch.note !== fetchNote && !busy) { if (fetchNote !== '') toast(d.fetch.note); }
     if (d.fetch) fetchNote = busy ? '…' : d.fetch.note;
-    const seen = JSON.stringify(d) + walletTab;
-    if (seen !== listSeen) { listSeen = seen; renderList(d); }
+    if (!showDone) {
+      const row = homeData && homeData.lists.find((l) => l.id === id);
+      keep('list:' + id, d.locked || (d.kind === 'wallet' && d.has_password) ? null : d, row ? JSON.stringify(row) : '');
+    }
+    draw(d);
   } catch (e) {
     if (e instanceof Unlinked) return;
-    $('#list-offline').textContent = e.message;
-    $('#list-offline').hidden = false;
+    if (listId !== id) return;
+    const k = e instanceof Offline ? kept('list:' + id) : null;
+    if (k && k.data) {
+      away = true;
+      showDone = false;
+      draw(k.data);
+      banner($('#list-offline'), awayNote(k.at), true);
+    } else if (e instanceof Offline) {
+      away = true;
+      banner($('#list-offline'), 'Your computer can’t be reached, and this list isn’t kept on this phone.', true);
+    } else {
+      banner($('#list-offline'), e.message);
+    }
   }
-  if (visible('listv')) listTimer = setTimeout(refreshList, (document.hidden ? 30000 : busy ? 2000 : 4000) * slow);
+  if (visible('listv')) listTimer = setTimeout(refreshList, away ? 20000 : (document.hidden ? 30000 : busy ? 2000 : 4000) * slow);
 }
 
 function heading(text, right) {
@@ -269,7 +437,7 @@ async function tick(row, it) {
   const done = !it.done;
   row.classList.toggle('done', done);
   await sleep(done ? 520 : 180);
-  if (done && !showDone && visible('listv') && !calm.matches) {
+  if (done && !showDone && !away && visible('listv') && !calm.matches) {
     row.style.height = row.offsetHeight + 'px';
     void row.offsetHeight;
     row.classList.add('leaving');
@@ -305,6 +473,7 @@ function todoRow(it, kind, listName) {
   if (it.course) meta.append(el('span', 'chip', it.course));
   if (it.unread) meta.append(el('span', 'chip accent', `${it.unread} unread`));
   if (it.due && !it.done) meta.append(el('span', 'chip ' + (overdue(it.due) ? 'bad' : 'warn'), (overdue(it.due) ? 'Overdue, ' : 'Due ') + dayText(it.due)));
+  if (it.unsent) meta.append(el('span', 'chip warn', 'Not sent yet'));
   if (it.working) meta.append(el('span', 'chip accent live', `${AGENT_NAMES[it.agent] || 'An agent'} is on it`));
   if (it.images && it.images.length) {
     const c = el('span', 'chip');
@@ -428,6 +597,21 @@ function renderList(d) {
     input.placeholder = walletTab === 'loans' ? 'Kashif 250' : moneyKind === 'income' ? 'Salary 2000' : 'Lunch 12.50';
   }
 
+  // What was added while the computer couldn't be reached, waiting to be sent.
+  if (d.unsent && d.unsent.length) {
+    frag.append(heading('Waiting to be sent', el('span', 'num', String(d.unsent.length))));
+    const g = el('div', 'group');
+    for (const c of d.unsent) {
+      const row = button('row-btn plain', undefined, () => menu([['Don’t Add It', () => {
+        setWaiting(waiting().filter((x) => x.cid !== c.cid));
+        refreshList();
+      }, 'danger']]));
+      row.append(el('span', 'row-name', c.args.text), el('span', 'chip warn', 'Not sent yet'));
+      g.append(row);
+    }
+    frag.append(g);
+  }
+
   if (d.kind === 'wallet' && walletTab === 'loans') {
     if (!d.loans.length) frag.append(emptyState('wallet', 'Nobody owes anybody', 'Type a name and an amount below.'));
     for (const [side, title] of [[true, 'To get'], [false, 'To give']]) {
@@ -482,12 +666,12 @@ function renderList(d) {
     frag.append(g);
   }
   knownIds = ids;
-  if (!any && !packages.length && !delivered.length) {
+  if (!any && !packages.length && !delivered.length && !(d.unsent && d.unsent.length)) {
     frag.append(d.kind === 'wallet' ? emptyState('wallet', 'Nothing in the Wallet yet', 'Type what you spent below, like “Lunch 12.50”.')
       : d.done_count ? emptyState('done', 'All done')
       : emptyState(KIND_ICON[d.kind] || 'lists', 'Nothing here yet', d.fetch ? 'Press the arrow at the top to read it now.' : 'Add the first one below.'));
   }
-  if (d.done_count) {
+  if (d.done_count && !away) {
     frag.append(button('link-btn center', showDone ? 'Hide completed' : `Show ${d.done_count} completed`, () => {
       showDone = !showDone;
       knownIds = null;
@@ -768,6 +952,9 @@ function openPackage(p) {
 // ---------------------------------------------------------------- wiring
 
 function wireLists() {
+  // Keep the page itself on the phone too, so it opens with no computer to ask (sw.js).
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  addEventListener('online', () => { if (visible('listv')) refreshList(); else if (visible('home')) refreshHome(); });
   $('#home-add').addEventListener('click', newList);
   $('#home-menu').addEventListener('click', () => menu([['New List', newList], ['Refresh', refreshHome], ...notifyItem(), usageItem(), unlinkItem()]));
   $('#search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 250); });

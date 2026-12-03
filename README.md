@@ -157,6 +157,12 @@ are for the whole account. On the free plan, the phone warns you at 80% and chec
 what's left lasts. A page left open on a chat makes about 1,400 requests an hour, twice that while the
 agent is working.
 
+**Without your computer.** When your computer is off, or the phone has no signal, the page still opens and
+your lists show as they were last seen: the phone keeps the page and a copy of each list. What you add,
+tick, edit or delete waits on the phone, marked "Not sent yet", and is sent when your computer is back.
+The Wallet isn't kept when it has a password, images aren't kept, and the agents need your computer.
+Unlinking the phone clears what it kept.
+
 **How it reaches the agents.** Claude Code writes each conversation to a file as it goes, and that's what the
 phone shows as a chat. What you type on the phone is typed into the session where it already runs, in the
 same terminal window, with nothing closed or restarted: Ideas borrows the window's end of the terminal from
