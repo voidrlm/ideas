@@ -247,11 +247,11 @@ function openTab(tab) {
   if (tab === 'agents') refreshAgents(); else openHome();
 }
 
-function push(view) {
+function push(view, how) {
   const from = currentView;
   if (from && from !== view && from !== 'pair') stack.push(from);
   stopTimers();
-  show(view, 'push');
+  show(view, how || 'push');
   history.pushState({ depth: stack.length }, '', location.pathname);
 }
 
@@ -259,8 +259,15 @@ function back() {
   const to = stack.pop() || store(TAB_STORE) || 'home';
   current = null;
   stopTimers();
+  // A list closes back into the folder it came out of, if that's still in sight.
+  let how = 'pop';
+  if (currentView === 'listv' && to === 'home') {
+    $('#home').hidden = false;
+    const folder = [...document.querySelectorAll('#drawer .folder')].find((f) => f.dataset.id === listId);
+    if (folderPlace(folder)) how = 'close';
+  }
   // The phone's own Back swipe already slides the page: don't slide it a second time.
-  show(to, Date.now() - edgeSwipe < 1500 ? null : 'pop');
+  show(to, Date.now() - edgeSwipe < 1500 ? null : how);
   if (to === 'agents') refreshAgents();
   else if (to === 'listv') refreshList();
   else openHome();

@@ -118,7 +118,6 @@ h1, h2, p { margin: 0; }
 .hero h1 { font: 800 35px/1.1 var(--display); letter-spacing: -0.022em; overflow-wrap: anywhere; }
 .hero .sub { margin-top: 3px; font-size: 14.5px; }
 .hero .sub:empty { display: none; }
-#listv .hero h1 { color: var(--tint); }
 
 .banner {
   flex: none; margin: 0 16px 10px; padding: 10px 14px; border-radius: 14px; font-size: 14.5px;
@@ -170,28 +169,112 @@ h1, h2, p { margin: 0; }
 
 /* ------------------------------------------------------------------ lists */
 
-/* The built-in lists, as tiles in their own colour */
-.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 0 16px 16px; }
-.tiles:empty { display: none; }
-.tile {
-  position: relative; height: 98px; border: none; border-radius: 22px; padding: 13px 14px; text-align: left;
-  color: #fff; background: var(--c);
-  background-image: linear-gradient(155deg, rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0) 52%, rgba(0, 0, 0, 0.1));
-  box-shadow: 0 12px 22px -14px var(--c);
-  display: flex; flex-direction: column; justify-content: space-between; overflow: hidden;
-  transition: transform 0.2s var(--glide);
+/* Your lists: a drawer of folders.  Each folder is one flat colour, its own from Ideas, with its name on a
+   tab; the tabs step across like the dividers in a file.  What's written on a folder is white, or dark
+   on the pale colours.  --c: the folder's colour, --p: the colour of the folder behind it. */
+.folder, #listv { --fill: var(--c, var(--accent)); --on: #fff; --on-soft: rgba(255, 255, 255, 0.76); }
+.folder.pale, #listv.pale { --on: #1d1604; --on-soft: rgba(29, 22, 4, 0.66); }
+.folder { --back: var(--p); }
+@media (prefers-color-scheme: dark) {
+  .folder, #listv { --fill: color-mix(in oklab, var(--c, var(--accent)) 86%, #000); }
+  .folder { --back: color-mix(in oklab, var(--p) 86%, #000); }
+  .folder.ghost { --fill: var(--surface); }
 }
-.tile:active { transform: scale(0.955); }
-.tile:last-child:nth-child(odd) { grid-column: span 2; }
-.tile .top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.tile .glyph { width: 34px; height: 34px; border-radius: 50%; background: rgba(255, 255, 255, 0.22); display: grid; place-items: center; }
-.tile .glyph .ic { width: 19px; height: 19px; stroke-width: 2.1; }
-.tile .value { font: 800 27px/1 var(--display); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; padding-top: 3px; }
-.tile .value.small { font-size: 19px; padding-top: 7px; }
-.tile .value .ic { width: 20px; height: 20px; }
-.tile .name { font: 700 16px/1.2 var(--display); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#home > .scroll { display: flex; flex-direction: column; padding-bottom: 0; }
+#home > .scroll > * { flex: none; }
+#home > .scroll > .drawer { flex: 1 0 auto; display: flex; flex-direction: column; margin-top: 4px; }
+.folder {
+  display: block; flex: none; width: 100%; border: none; padding: 0; text-align: left; color: var(--on); position: relative;
+  background: linear-gradient(var(--back), var(--back)) top / 100% 68px no-repeat;      /* behind the tab: the folder before */
+}
+.folder.first { background: none; }
+.folder .ftab {
+  position: relative; z-index: 1; display: flex; align-items: center; gap: 7px; width: fit-content; max-width: calc(100% - 80px);
+  height: 38px; margin-left: 40px; padding: 2px 16px 0; border-radius: 15px 15px 0 0; background: var(--fill);
+  box-shadow: 0 -9px 16px -11px rgba(0, 0, 0, 0.4); font: 700 16px/1 var(--display); transition: transform 0.28s var(--pop);
+}
+.folder.s1 .ftab { margin-left: auto; margin-right: auto; }
+.folder.s2 .ftab { margin-left: auto; margin-right: 40px; }
+/* where a tab meets its folder, it curves out into it */
+.folder .ftab::before, .folder .ftab::after { content: ""; position: absolute; bottom: 0; width: 14px; height: 14px; }
+.folder .ftab::before { right: 100%; background: radial-gradient(circle at 0 0, transparent 13.4px, var(--fill) 14px); }
+.folder .ftab::after { left: 100%; background: radial-gradient(circle at 100% 0, transparent 13.4px, var(--fill) 14px); }
+.folder .ftab .ic { width: 17px; height: 17px; stroke-width: 2.2; }
+.ftab-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-bottom: 1px; }
+.folder .body {
+  position: relative; display: flex; align-items: center; gap: 14px; min-height: 74px; padding: 10px 22px 12px 24px;
+  background: var(--fill); border-radius: 24px 24px 0 0; box-shadow: 0 -10px 22px -13px rgba(0, 0, 0, 0.45);
+  transition: transform 0.28s var(--pop);
+}
+.folder .body::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 12px; background: var(--fill); }
+.folder:active .ftab, .folder:active .body { transform: translateY(-7px); }      /* pressed: it lifts out of the drawer */
+.folder .words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.folder .words b { font-weight: 600; font-size: 17.5px; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.folder.bare .words b { font-weight: 500; color: var(--on-soft); }
+.folder .words small { font-size: 14px; line-height: 1.3; color: var(--on-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.folder .num { flex: none; font: 800 40px/1 var(--display); letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.folder .num.small { font-size: 23px; letter-spacing: -0.02em; }
+.folder .num .ic { width: 24px; height: 24px; }
+/* the last folder is empty: a new list.  It runs to the bottom of the screen, under the tabs. */
+.folder.ghost { --fill: var(--surface); --on: var(--ink); --on-soft: var(--muted); flex: 1 0 auto; display: flex; flex-direction: column; }
+.folder.ghost .ftab { flex: none; color: var(--muted); }
+.folder.ghost .body { flex: 1; align-items: flex-start; padding-bottom: calc(env(safe-area-inset-bottom) + 118px); }
+.folder.ghost .words small { white-space: normal; }
+.drawer.filing .folder { animation: file-in 0.62s var(--glide) both; animation-delay: calc(var(--i, 0) * 55ms); }
+@keyframes file-in { from { transform: translateY(90px); opacity: 0; } }
 
-/* Once, when the page opens: the lists arrive one after another */
+/* A list is its folder, opened: the folder's colour up top with the list's name on it, and under that a
+   sheet of paper with what's in the list. */
+#listv { background: var(--fill); }
+#listv .bar { background: var(--fill); color: var(--on); }
+#listv .bar::after { display: none; }
+#listv .bar h1 { color: var(--on); }
+#listv .bar .icon-btn { color: var(--on); }
+#listv .bar .icon-btn:active { background: color-mix(in srgb, var(--on) 16%, transparent); }
+#listv .hero { color: var(--on); padding-bottom: 20px; }
+#listv .hero h1 { color: var(--on); font-size: 38px; }
+#listv .hero .sub { color: var(--on-soft); }
+#list-scroll { display: flex; flex-direction: column; }
+#list-scroll > * { flex: none; width: 100%; }
+#list-scroll > .paper {
+  flex: 1 0 auto; background: var(--surface); border-radius: 26px 26px 0 0; padding: 10px 0 18px;
+  box-shadow: 0 -12px 28px -15px rgba(0, 0, 0, 0.45);
+}
+.paper .group { margin: 0; background: none; border-radius: 0; box-shadow: none; }
+.paper .heading { margin: 22px 22px 4px; font: 700 14.5px/1.2 var(--display); color: color-mix(in oklab, var(--tint) 70%, var(--ink)); }
+.paper > #list-body > .heading:first-child { margin-top: 12px; }
+.todo .check i { border-radius: 9px; }
+.paper .link-btn.center { margin-top: 14px; }
+#listv .composer { background: var(--surface); }
+#listv .send-btn { background: var(--fill); color: var(--on); }
+/* the Wallet keeps its balance on the folder itself */
+#list-top { margin-top: 14px; }
+#list-top:empty { display: none; }
+#list-top .seg { margin: 0 0 18px; background: color-mix(in srgb, var(--on) 14%, transparent); }
+#list-top .seg::before { background: var(--on); box-shadow: none; }
+#list-top .seg button { color: var(--on-soft); }
+#list-top .seg button.on { color: var(--fill); }
+#list-top .summary { margin: 0; padding: 0; background: none; box-shadow: none; border-radius: 0; }
+#list-top .summary .label, #list-top .summary .pair { color: var(--on-soft); }
+#list-top .summary .big, #list-top .summary .big.bad-text, #list-top .summary .pair b, #list-top .summary .pair b.good-text { color: var(--on); }
+#list-top .summary .meter { background: color-mix(in srgb, var(--on) 20%, transparent); }
+#list-top .summary .meter i { background: var(--on); }
+
+/* Pressing a folder opens it out to fill the screen; going back folds the list into its folder again.
+   --ot, --ob: how far the folder is from the top and the bottom of the screen. */
+.view.in-open { z-index: 3; animation: in-open 0.44s var(--glide) both; }
+.view.out-open { z-index: 2; }
+.view.in-open .bar > *, .view.in-open .hero { animation: fade-in 0.3s 0.14s both; }
+.view.in-open .paper, .view.in-open .composer { animation: paper-in 0.44s var(--glide) both; }
+.view.out-close { z-index: 3; animation: out-close 0.4s var(--glide) both; }
+.view.in-close { z-index: 2; }
+.view.out-close .bar > *, .view.out-close .hero { animation: fade-out 0.16s both; }
+.view.out-close .paper, .view.out-close .composer { animation: paper-out 0.4s var(--glide) both; }
+@keyframes in-open { from { clip-path: inset(var(--ot, 40%) 0 var(--ob, 40%) 0 round 24px); } to { clip-path: inset(0 0 0 0 round 0px); } }
+@keyframes out-close { from { clip-path: inset(0 0 0 0 round 0px); } to { clip-path: inset(var(--ot, 40%) 0 var(--ob, 40%) 0 round 24px); } }
+@keyframes paper-in { from { transform: translateY(80vh); } }
+@keyframes paper-out { to { transform: translateY(80vh); } }
+
 .stagger > * { animation: rise 0.5s var(--glide) both; animation-delay: calc(var(--i, 0) * 45ms); }
 @keyframes rise { from { opacity: 0; transform: translateY(14px) scale(0.97); } }
 

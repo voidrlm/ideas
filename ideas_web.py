@@ -130,6 +130,14 @@ class App:
                     if not row["locked"]:
                         income, spent = s.month_totals(lst["id"])
                         row["balance"] = round(income - spent, 2)
+                        row["spent"] = round(spent, 2)
+                else:
+                    # What's on top of the list: it shows on the folder, so you needn't open it to know.
+                    top = next((it for _h, its in s.sections(lst["id"]) for it in its if not it["done"]), None)
+                    if top:
+                        row["peek"] = top["title"][:120]
+                        if top.get("due"):
+                            row["peek_due"] = top["due"]
                 if kind == "shopping":
                     row["packages"] = sum(1 for p in s.packages if not s.package_done(p))
                 out.append(row)

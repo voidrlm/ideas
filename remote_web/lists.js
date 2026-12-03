@@ -92,52 +92,82 @@ function chevron() {
   return icon('next', 'chev');
 }
 
-// The built-in lists are tiles in their own colour; your own lists are rows under them.
-function renderHome(d) {
-  const tiles = $('#tiles'), box = $('#lists');
-  tiles.replaceChildren();
-  box.replaceChildren();
-  let i = 0;
-  for (const l of d.lists) {
-    if (l.kind) {
-      const tile = button('tile', undefined, () => openList(l.id, l.name, l.color));
-      tile.style.setProperty('--c', l.color);
-      tile.style.setProperty('--i', i++);
-      const top = el('div', 'top'), glyph = el('span', 'glyph');
-      glyph.append(icon(KIND_ICON[l.kind] || 'lists'));
-      top.append(glyph);
-      if (l.kind === 'wallet') {
-        const v = el('span', 'value small');
-        if (l.locked) v.append(icon('lock')); else v.textContent = money(l.balance || 0);
-        top.append(v);
-      } else {
-        const n = l.count + (l.packages || 0);
-        top.append(el('span', 'value', n ? String(n) : ''));
-      }
-      tile.append(top, el('span', 'name', l.name));
-      tiles.append(tile);
-    } else {
-      const row = button('row-btn', undefined, () => openList(l.id, l.name, l.color));
-      row.style.setProperty('--i', i++);
-      const dot = el('span', 'dot');
-      dot.style.setProperty('--c', l.color);
-      row.append(dot, el('span', 'row-name', l.name));
-      if (l.count) row.append(el('span', 'row-count', String(l.count)));
-      row.append(chevron());
-      box.append(row);
-    }
+// Is this colour light enough that what's written on it should be dark?
+function pale(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+  if (!m) return false;
+  const n = parseInt(m[1], 16);
+  const lin = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  return 0.2126 * lin(n >> 16) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255) > 0.3;
+}
+
+// What a folder says under its name: the next thing in the list, and how much more there is.
+function folderWords(l) {
+  if (l.kind === 'wallet') {
+    if (l.locked) return ['Locked', 'Open it with its password'];
+    return ['Left this month', l.spent ? `${money(l.spent)} spent` : 'Nothing spent yet'];
   }
+  const more = [];
+  if (l.peek_due) more.push((overdue(l.peek_due) ? 'Overdue, ' : 'Due ') + dayText(l.peek_due));
+  if (l.count > 1) more.push(`${more.length ? 'and ' : 'And '}${l.count - 1} more`);
+  if (l.packages) more.push(`${l.packages} package${l.packages === 1 ? '' : 's'} on the way`);
+  return [l.peek || (l.packages ? 'Nothing to buy' : 'Nothing to do'), more.join(', ')];
+}
+
+// Your lists are a drawer of folders, each in its own colour, with its name on a tab.  The tabs step
+// across like the dividers in a file, and each folder shows the next thing in it.
+function renderHome(d) {
+  const box = $('#drawer');
+  const frag = document.createDocumentFragment();
+  let before = '', total = 0;
+  d.lists.forEach((l, i) => {
+    const f = button('folder s' + (i % 3) + (pale(l.color) ? ' pale' : '') + (l.peek || l.kind === 'wallet' ? '' : ' bare'),
+      undefined, () => openList(l.id, l.name, l.color, f));
+    f.dataset.id = l.id;
+    f.style.setProperty('--c', l.color);
+    if (before) f.style.setProperty('--p', before); else f.classList.add('first');
+    f.style.setProperty('--i', i);
+    const tab = el('span', 'ftab'), body = el('span', 'body'), words = el('span', 'words'), [say, more] = folderWords(l);
+    if (l.kind) tab.append(icon(KIND_ICON[l.kind] || 'lists'));
+    tab.append(el('span', 'ftab-name', l.name));
+    words.append(el('b', '', say));
+    if (more) words.append(el('small', '', more));
+    body.append(words);
+    if (l.kind === 'wallet') {
+      const v = el('span', 'num small');
+      if (l.locked) v.append(icon('lock')); else v.textContent = money(l.balance || 0);
+      body.append(v);
+    } else if (l.count) {
+      body.append(el('span', 'num', String(l.count)));
+    }
+    f.append(tab, body);
+    frag.append(f);
+    before = l.color;
+    total += l.count;
+  });
+  // The last one is empty and waiting: a new list.
+  const blank = button('folder ghost s' + (d.lists.length % 3), undefined, newList);
+  if (before) blank.style.setProperty('--p', before); else blank.classList.add('first');
+  blank.style.setProperty('--i', d.lists.length);
+  const tab = el('span', 'ftab'), body = el('span', 'body'), words = el('span', 'words');
+  tab.append(icon('plus'), el('span', 'ftab-name', 'New list'));
+  words.append(el('small', '', 'A folder for anything: errands, a trip, a project.'));
+  body.append(words);
+  blank.append(tab, body);
+  frag.append(blank);
+  box.replaceChildren(frag);
+  const today = new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+  $('#home-host').textContent = total ? `${today}, ${total} to do` : `${today}, nothing to do`;
   if (!homeDrawn) {
     homeDrawn = true;
-    for (const b of [tiles, box]) b.classList.add('stagger');
-    setTimeout(() => { for (const b of [tiles, box]) b.classList.remove('stagger'); }, 1400);
+    box.classList.add('filing');
+    setTimeout(() => box.classList.remove('filing'), 1500);
   }
 }
 
 async function runSearch() {
   const q = $('#search').value.trim();
-  $('#lists').hidden = !!q;
-  $('#tiles').hidden = !!q;
+  $('#drawer').hidden = !!q;
   $('#results').hidden = !q;
   if (!q) { refreshHome(); return; }
   clearTimeout(homeTimer);
@@ -163,16 +193,35 @@ async function newList() {
 
 // ---------------------------------------------------------------- one list
 
-function openList(id, name, color) {
-  push('listv');
+// How far from the top and bottom of the screen a folder sits: where its list opens from, and closes to.
+function folderPlace(folder) {
+  const v = $('#listv');
+  if (!folder) return false;
+  const tab = folder.querySelector('.ftab').getBoundingClientRect(), all = folder.getBoundingClientRect();
+  if (all.bottom < 40 || tab.top > innerHeight - 40) return false;
+  v.style.setProperty('--ot', Math.max(0, tab.top) + 'px');
+  v.style.setProperty('--ob', Math.max(0, innerHeight - all.bottom) + 'px');
+  return true;
+}
+
+function listColours(color) {
+  const v = $('#listv');
+  v.style.setProperty('--c', color || '');
+  v.style.setProperty('--tint', color || '');
+  v.classList.toggle('pale', pale(color));
+}
+
+function openList(id, name, color, folder) {
+  listColours(color);
+  push('listv', folderPlace(folder) ? 'open' : 'push');     // the folder you pressed opens out to fill the screen
   listId = id;
   listData = null; listSeen = ''; showDone = false; walletTab = 'wallet'; fetchNote = '';
   knownIds = null; counted = false;
-  $('#listv').style.setProperty('--tint', color || '');
   $('#listv').classList.remove('scrolled');
   $('#list-title').textContent = name || '';
   $('#list-big').textContent = name || '';
   $('#list-sub').textContent = '';
+  $('#list-top').replaceChildren();
   $('#list-body').replaceChildren();
   $('#list-fetch').hidden = true;
   $('#add-kind').hidden = true;
@@ -306,7 +355,8 @@ function renderList(d) {
   const body = $('#list-body');
   const frag = document.createDocumentFragment();
   keepBeat();
-  $('#listv').style.setProperty('--tint', d.color);
+  listColours(d.color);
+  const top = document.createDocumentFragment();          // what sits on the folder's colour, above the paper
   $('#list-title').textContent = d.name;
   $('#list-big').textContent = d.name;
   $('#list-fetch').hidden = !d.fetch;
@@ -336,12 +386,13 @@ function renderList(d) {
       if (!j) { lock.classList.remove('wrong'); void lock.offsetWidth; lock.classList.add('wrong'); pw.select(); }
     });
     lock.append(form);
+    $('#list-top').replaceChildren();
     body.replaceChildren(lock);
     return;
   }
 
   if (d.kind === 'wallet') {
-    frag.append(choice(el('div', 'seg'), [['wallet', 'Wallet'], ['loans', 'Loans']], walletTab, (key) => {
+    top.append(choice(el('div', 'seg'), [['wallet', 'Wallet'], ['loans', 'Loans']], walletTab, (key) => {
       walletTab = key; listSeen = ''; renderList(listData);
     }));
     const sum = el('div', 'summary'), big = el('div', 'big'), pair = el('div', 'pair'), a = el('span'), b = el('span');
@@ -368,7 +419,7 @@ function renderList(d) {
       pair.style.marginTop = '12px';
     }
     pair.append(a, b);
-    frag.append(sum);
+    top.append(sum);
     const kinds = walletTab === 'wallet' ? [['spent', 'Spent'], ['income', 'Income']] : [['give', 'To give'], ['get', 'To get']];
     choice(kindBox, kinds, walletTab === 'wallet' ? moneyKind : loanSide, (key) => {
       if (walletTab === 'wallet') moneyKind = key; else loanSide = key;
@@ -391,6 +442,7 @@ function renderList(d) {
       }
       frag.append(g);
     }
+    $('#list-top').replaceChildren(top);
     body.replaceChildren(frag);
     return;
   }
@@ -442,6 +494,7 @@ function renderList(d) {
       refreshList();
     }));
   }
+  $('#list-top').replaceChildren(top);
   body.replaceChildren(frag);
 }
 
