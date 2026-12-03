@@ -715,6 +715,7 @@ function listMenu() {
 function openSheet(title, build, done) {
   const body = $('#sheet-body');
   body.replaceChildren();
+  body.className = 'sheet-body';
   $('#sheet-title').textContent = title;
   sheetDone = done || null;
   $('#sheet-done').hidden = !done;
@@ -763,62 +764,263 @@ function findItem(id) {
   return null;
 }
 
-// ---------------------------------------------------------------- a Teams chat, for an agent
+// ---------------------------------------------------------------- Teams messages, for an agent
 
-// The messages you chose, as text an agent can read.
-function chatText(it, a, b) {
-  const all = it.messages.length, ms = it.messages.slice(a, b + 1);
-  const when = (t) => {
-    const d = new Date(t);
-    return isNaN(d) ? '' : d.toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  };
-  const lines = ms.map((m) => {
-    const quote = m.quote ? `(replying to “${m.quote.replace(/\s+/g, ' ').trim().slice(0, 200)}”) ` : '';
-    return `${when(m.time) ? '[' + when(m.time) + '] ' : ''}${m.from || 'Someone'}: ${quote}${(m.text || '').trim()}`;
-  });
-  const which = ms.length === all ? (all === 1 ? 'one message' : `${all} messages`) : `messages ${a + 1} to ${b + 1} of ${all}`;
-  return `From my Teams chat “${it.title}” (${which}):\n\n${lines.join('\n')}`;
+const TEAMS_FACES = ['#5b5fc7', '#c4314b', '#038387', '#8764b8', '#ca5010', '#498205', '#0f6cbd', '#986f0b'];
+let teamsRun = 0;               // which opening of the picker this is: answers for an earlier one are dropped
+
+// Ask your computer about Teams.  It answers {wait: true} while Teams is still opening there.
+async function teamsAsk(path, body, alive) {
+  for (let i = 0; i < 14; i++) {
+    const j = await api(path, body);
+    if (!j.wait) return j;
+    if (!alive()) break;
+    await sleep(500);
+  }
+  throw new Error('Teams is taking too long on your computer. Try again.');
 }
 
-// A chat's messages, to choose from: all of them to begin with; tap the first one you want, then the last.
-// The button under them says how many ("Send 3 Messages to an Agent") and calls onPick(text, how many).
-function chatPicker(it, verb, to, onPick) {
-  const wrap = el('div', 'picker'), thread = el('div', 'thread choose'), go = button('btn accent');
-  const all = it.messages.length;
-  let a = 0, b = all - 1, started = false;
-  const draw = () => {
-    [...thread.children].forEach((c, i) => {
-      c.classList.toggle('on', i >= a && i <= b);
-      c.setAttribute('aria-pressed', i >= a && i <= b ? 'true' : 'false');
-    });
-    const n = b - a + 1;
-    go.textContent = `${verb} ${n === all && all > 1 ? 'All ' : ''}${n} Message${n === 1 ? '' : 's'}${to ? ' ' + to : ''}`;
-  };
-  it.messages.forEach((m, i) => {
-    const row = button('m', undefined, () => {
-      if (started && i !== a) { [a, b] = [Math.min(a, i), Math.max(a, i)]; started = false; }
-      else { a = b = i; started = true; }
+function teamsFace(name, kind) {
+  const words = (name || '').replace(/\(.*?\)/g, ' ').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const f = el('span', 'tface' + (kind === 'meeting' ? ' meet' : ''),
+               ((words[0] || '?')[0] + (words.length > 1 ? words[words.length - 1][0] : '')).toUpperCase());
+  let h = 0;
+  for (const ch of name || '') h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  f.style.setProperty('--face', TEAMS_FACES[h % TEAMS_FACES.length]);
+  f.setAttribute('aria-hidden', 'true');
+  return f;
+}
+
+function sameDay(a, b) {
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+// When a chat last had something: "10:02" today, "Mon" this week, "1 Dec" before that.
+function teamsWhen(iso) {
+  const d = new Date(iso), now = new Date();
+  if (isNaN(d)) return '';
+  if (sameDay(d, now)) return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (now - d < 6 * 86400000) return d.toLocaleDateString([], { weekday: 'short' });
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+}
+
+function teamsDay(d) {
+  const now = new Date(), y = new Date(now - 86400000);
+  if (sameDay(d, now)) return 'Today';
+  if (sameDay(d, y)) return 'Yesterday';
+  return d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+// A picture in a message: asked for when it scrolls into view.
+async function teamsPicture(img, chat, id, i, alive) {
+  const path = `api/teams/picture?chat=${encodeURIComponent(chat)}&id=${encodeURIComponent(id)}&i=${i}`;
+  try {
+    for (let n = 0; n < 6 && alive(); n++) {
+      const r = await fetch(path, { headers: { Authorization: 'Bearer ' + (store(KEY_STORE) || '') } });
+      if (!r.ok) break;
+      if ((r.headers.get('Content-Type') || '').startsWith('image/')) {
+        const url = URL.createObjectURL(await r.blob());
+        img.addEventListener('load', () => { img.classList.add('in'); URL.revokeObjectURL(url); }, { once: true });
+        img.src = url;
+        return;
+      }
+      await sleep(600);       // {wait: true}: Teams hasn't handed it over yet
+    }
+  } catch (e) { /* shown as a picture that isn't there */ }
+  img.replaceWith(el('span', 'tgone', 'Picture'));
+}
+
+// Choose messages from Teams: your recent chats (read on your computer as this opens), then one chat's
+// messages with a tick on each you tap.
+// opts: chat {id, title, kind}: open this chat straight away;  unread: tick its last so-many messages;
+//       actions: [[label, class, what to do with what was chosen ({note, label, sub, text, images})]]
+function teamsPicker(opts) {
+  const run = ++teamsRun;
+  const alive = () => run === teamsRun && $('#sheet').open;
+  let chats = null;
+
+  openSheet('Teams', (body) => {
+    body.classList.add('teams');
+
+    const waitFor = (text) => {
+      const w = el('div', 'empty');
+      w.append(el('div', 'spinner'), el('p', '', text));
+      body.replaceChildren(w);
+    };
+    const failed = (e, again) => {
+      if (e instanceof Unlinked || !alive()) return;
+      const w = emptyState('chat', 'Teams couldn’t be read', e.message);
+      w.append(button('btn', 'Try Again', again));
+      body.replaceChildren(w);
+    };
+
+    const showChats = async () => {
+      $('#sheet-title').textContent = 'Teams';
+      if (!chats) {
+        waitFor('Opening Teams on your computer…');
+        try {
+          chats = (await teamsAsk('api/teams/chats', undefined, alive)).chats;
+        } catch (e) { failed(e, showChats); return; }
+        if (!alive()) return;
+      }
+      const find = el('div', 'tfind'), box = el('label', 'search'), input = el('input'), rows = el('div', 'tchats');
+      input.type = 'search'; input.placeholder = 'Search chats'; input.autocomplete = 'off';
+      input.setAttribute('aria-label', 'Search chats');
+      box.append(icon('search'), input);
+      find.append(box);
+      const draw = () => {
+        const q = input.value.trim().toLowerCase();
+        const found = chats.filter((c) => !q || `${c.title} ${c.by} ${c.said}`.toLowerCase().includes(q));
+        rows.replaceChildren(...found.map((c) => {
+          const row = button('tchat' + (c.unread ? ' unread' : ''), undefined, () => showChat(c));
+          const words = el('span', 'twords'), top = el('span', 'ttop');
+          top.append(el('b', '', c.title), el('time', '', teamsWhen(c.time)));
+          const who = c.mine ? 'You: ' : c.by && c.by !== c.title ? c.by.split(/\s+/)[0] + ': ' : '';
+          words.append(top, el('span', 'tsaid', c.said ? who + c.said : c.kind === 'meeting' ? 'Meeting chat' : ''));
+          row.append(teamsFace(c.title, c.kind), words);
+          return row;
+        }));
+        if (!found.length) rows.append(el('p', 'tnone', q ? `No chat matches “${input.value.trim()}”.` : 'No chats in Teams yet.'));
+      };
+      input.addEventListener('input', draw);
       draw();
-    });
-    row.append(el('span', 'who', [m.from, m.time ? dayText(m.time) : ''].filter(Boolean).join(', ')));
-    if (m.quote) row.append(el('span', 'quote', m.quote));
-    row.append(m.text);
-    thread.append(row);
+      body.replaceChildren(find, rows);
+      body.scrollTop = 0;
+    };
+
+    const showChat = async (c) => {
+      $('#sheet-title').textContent = c.title;
+      waitFor(chats ? 'Reading the chat…' : 'Opening Teams on your computer…');
+      let d;
+      try {
+        d = await teamsAsk('api/teams/messages?chat=' + encodeURIComponent(c.id), undefined, alive);
+      } catch (e) { failed(e, () => showChat(c)); return; }
+      if (!alive()) return;
+      const ms = d.messages, on = new Set();
+      $('#sheet-title').textContent = c.title = c.title || d.title;
+
+      const head = el('div', 'thead'), thread = el('div', 'tthread'), bar = el('div', 'tbar'), count = el('span', 'tcount');
+      const all = button('link-btn', 'Select All', () => {
+        if (on.size === ms.length) on.clear(); else ms.forEach((_, i) => on.add(i));
+        draw();
+      });
+      head.append(button('link-btn tback', undefined, showChats), all);
+      head.firstChild.append(icon('back'), 'Chats');
+
+      const rows = [];
+      const tap = (i) => {
+        if (on.has(i)) on.delete(i);
+        else {                          // everything between this one and the nearest one ticked comes too
+          let near = -1;
+          for (const j of on) if (near < 0 || Math.abs(j - i) < Math.abs(near - i)) near = j;
+          for (let j = Math.min(i, near < 0 ? i : near); j <= Math.max(i, near); j++) on.add(j);
+        }
+        draw();
+      };
+      const seen = new IntersectionObserver((entries) => {
+        for (const en of entries) {
+          if (!en.isIntersecting) continue;
+          seen.unobserve(en.target);
+          teamsPicture(en.target, c.id, en.target.dataset.id, Number(en.target.dataset.i), alive);
+        }
+      }, { root: body, rootMargin: '300px 0px' });
+
+      let day = '', last = null;
+      ms.forEach((m, i) => {
+        const at = new Date(m.time), label = isNaN(at) ? '' : teamsDay(at);
+        if (label !== day) { thread.append(el('div', 'tday', label)); day = label; last = null; }
+        const first = !last || last.from !== m.from || last.mine !== m.mine || at - new Date(last.time) > 5 * 60000;
+        const row = el('div', 'tmsg' + (m.mine ? ' mine' : '') + (first ? ' first' : ''));
+        row.setAttribute('role', 'checkbox'); row.tabIndex = 0;
+        const bubble = el('div', 'tbubble'), col = el('div', 'tcol'), tick = el('span', 'ttick');
+        tick.append(icon('check'));
+        if (first) {
+          const who = el('div', 'twho');
+          if (!m.mine) who.append(el('b', '', m.from || 'Someone'));
+          who.append(el('time', '', isNaN(at) ? '' : at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })));
+          col.append(who);
+        }
+        if (m.quote && (m.quote.text || m.quote.from)) {
+          const q = el('div', 'tquote');
+          if (m.quote.from) q.append(el('b', '', m.quote.from));
+          q.append(el('span', '', m.quote.text || ''));
+          bubble.append(q);
+        }
+        if (m.text) bubble.append(el('div', 'ttext', m.text));
+        if (m.pictures.length) {
+          const pics = el('div', 'tpics');
+          m.pictures.forEach((p, k) => {
+            const img = el('img');
+            img.alt = 'Picture'; img.dataset.id = m.id; img.dataset.i = k;
+            if (p.w > 0 && p.h > 0) { img.width = p.w; img.height = p.h; }
+            pics.append(img);
+            seen.observe(img);
+          });
+          bubble.append(pics);
+        }
+        for (const f of m.files) {
+          const chip = el('div', 'tfile');
+          chip.append(el('span', 'text', (f.type || 'file').slice(0, 4)), el('b', '', f.name));
+          bubble.append(chip);
+        }
+        col.append(bubble);
+        row.append(tick);
+        if (!m.mine) row.append(first ? teamsFace(m.from, 'chat') : el('span', 'tface none'));
+        row.append(col);
+        row.addEventListener('click', () => tap(i));
+        row.addEventListener('keydown', (ev) => { if (ev.key === ' ' || ev.key === 'Enter') { ev.preventDefault(); tap(i); } });
+        thread.append(row);
+        rows.push(row);
+        last = m;
+      });
+
+      const acts = opts.actions.map(([label, cls, act]) => button('btn ' + cls, label, async () => {
+        const ids = [...on].sort((x, y) => x - y).map((i) => ms[i].id);
+        acts.forEach((b) => { b.disabled = true; });
+        count.textContent = 'Getting them ready…';
+        try {
+          const t = await teamsAsk('api/teams/take', { chat: c.id, ids, title: c.title }, alive);
+          if (alive()) act({ note: true, label: t.label, sub: t.sub, text: t.text, images: t.images || [] });
+        } catch (e) {
+          if (!(e instanceof Unlinked)) toast(e.message);
+          draw();
+        }
+      }));
+      bar.append(count, ...acts);
+
+      function draw() {
+        rows.forEach((row, i) => {
+          row.classList.toggle('on', on.has(i));
+          row.setAttribute('aria-checked', on.has(i) ? 'true' : 'false');
+        });
+        let pictures = 0, files = 0;
+        for (const i of on) { pictures += ms[i].pictures.length; files += ms[i].files.length; }
+        const say = (n, word) => (n ? `${n} ${word}${n === 1 ? '' : 's'}` : '');
+        count.textContent = on.size ? [say(on.size, 'message'), say(pictures, 'picture'), say(files, 'file')].filter(Boolean).join(', ')
+          : ms.length ? 'Tap the first message you want, then the last' : 'Nothing written here lately';
+        count.classList.toggle('some', on.size > 0);
+        acts.forEach((b) => { b.disabled = !on.size; });
+        all.textContent = on.size === ms.length && ms.length ? 'Clear' : 'Select All';
+        all.hidden = !ms.length;
+      }
+
+      if (opts.unread) {                // from the Teams list: the unread ones are what you came for
+        let left = opts.unread;
+        for (let i = ms.length - 1; i >= 0 && left > 0; i--) if (!ms[i].mine) { on.add(i); left--; }
+        if (on.size) for (let i = Math.min(...on); i < ms.length; i++) on.add(i);
+      }
+      draw();
+      body.replaceChildren(head, thread, bar);
+      body.scrollTop = body.scrollHeight;          // the newest are at the bottom, as in Teams
+    };
+
+    if (opts.chat) showChat({ ...opts.chat }); else showChats();
   });
-  go.addEventListener('click', () => onPick(chatText(it, a, b), b - a + 1));
-  if (all > 1) wrap.append(el('p', 'facts', 'To send only part of it, tap the first message you want, then the last.'));
-  wrap.append(thread, go);
-  draw();
-  return wrap;
 }
 
-function chatNote(it, text, n) {
-  return { note: true, label: it.title, sub: `${n} message${n === 1 ? '' : 's'}`, text };
-}
-
-// From a chat in the Teams list: which agent gets it?  One that's running (it's attached to your next
-// message there, so you can say what to do with it), or a new one.
-async function sendChatTo(it, text, n) {
+// Which agent gets what was chosen?  One that's running (it's attached to your next message there, so you
+// can say what to do with it), or a new one.
+async function sendNoteTo(note) {
   if (!agentsData) {
     try { agentsData = await api('api/sessions'); } catch (e) { if (!(e instanceof Unlinked)) toast(e.message); return; }
   }
@@ -827,50 +1029,22 @@ async function sendChatTo(it, text, n) {
     return [`To “${name.length > 34 ? name.slice(0, 33) + '…' : name}”`, () => {
       shut($('#sheet'));
       openSession(s);
-      attachments.push(chatNote(it, text, n));
+      attachments.push(note);
       renderAttachments();
     }];
   });
-  items.push(['Start a New Agent with It', () => { shut($('#sheet')); openNew(text); }]);
+  items.push(['Start a New Agent with It', () => { shut($('#sheet')); openNew(note.text, note.images); }]);
   menu(items);
 }
 
-// From an agent's chat: attach messages from one of your Teams chats to the next message.
-async function attachTeams() {
-  let chats;
-  try {
-    const lists = (homeData || await api('api/app')).lists, teams = lists.find((l) => l.kind === 'teams');
-    if (!teams) { toast('Teams isn’t turned on in Ideas on your computer.'); return; }
-    const d = await api('api/list?id=' + encodeURIComponent(teams.id));
-    chats = (d.sections || []).flatMap((s) => s.items).filter((it) => it.messages && it.messages.length);
-  } catch (e) {
-    if (!(e instanceof Unlinked)) toast(e.message);
-    return;
-  }
-  if (!chats.length) { toast('No Teams chats with unread messages right now.'); return; }
-  openSheet('Teams Chats', (body) => {
-    const showChat = (it) => {
-      $('#sheet-title').textContent = it.title;
-      body.replaceChildren(chatPicker(it, 'Attach', '', (text, n) => {
-        attachments.push(chatNote(it, text, n));
-        renderAttachments();
-        shut($('#sheet'));
-      }));
-      if (chats.length > 1) body.append(button('link-btn center', 'Choose Another Chat', showChats));
-      body.scrollTop = 0;
-    };
-    const showChats = () => {
-      $('#sheet-title').textContent = 'Teams Chats';
-      const rows = el('div', 'stack chats');
-      for (const it of chats) {
-        const row = button('btn', undefined, () => showChat(it));
-        row.append(el('b', '', it.title), el('span', '', `${it.messages.length} message${it.messages.length === 1 ? '' : 's'}`));
-        rows.append(row);
-      }
-      body.replaceChildren(rows);
-    };
-    if (chats.length === 1) showChat(chats[0]); else showChats();
-  });
+// From an agent's chat: Teams messages to go with the next message, or to send as they are.
+function attachTeams() {
+  const add = (note) => {
+    attachments.push(note);
+    renderAttachments();
+    shut($('#sheet'));
+  };
+  teamsPicker({ actions: [['Attach', 'quiet', add], ['Send', 'accent', (note) => { add(note); sendMessage(); }]] });
 }
 
 function openItem(it, kind) {
@@ -893,7 +1067,19 @@ function openItem(it, kind) {
                    it.unread ? `${it.unread} unread` : ''].filter(Boolean);
     if (facts.length) body.append(el('div', 'facts', facts.join(', ')));
     if (it.messages && it.messages.length) {
-      body.append(chatPicker(it, 'Send', 'to an Agent', (text, n) => sendChatTo(it, text, n)));
+      const thread = el('div', 'thread');
+      for (const m of it.messages) {
+        const b = el('div', 'm');
+        b.append(el('span', 'who', [m.from, m.time ? dayText(m.time) : ''].filter(Boolean).join(', ')));
+        if (m.quote) b.append(el('span', 'quote', m.quote));
+        b.append(m.text);
+        thread.append(b);
+      }
+      body.append(thread);
+      // The chat as it is in Teams now, yours and the pictures too, to choose what an agent should see.
+      if (it.chat) body.append(button('btn accent tsend', 'Send Messages to an Agent', () => teamsPicker({
+        chat: { id: it.chat, title: it.title, kind: it.what }, unread: it.unread || it.messages.length,
+        actions: [['Send to an Agent', 'accent', sendNoteTo]] })));
     } else {
       notes = el('textarea', 'notes-input');
       notes.value = it.notes || ''; notes.placeholder = 'Notes';

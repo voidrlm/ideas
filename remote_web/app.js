@@ -1314,7 +1314,7 @@ async function sendMessage() {
   $('#send-btn').classList.add('sent');
   fastUntil = Date.now() + 8000;
   try {
-    const names = [];
+    const names = notes.flatMap((n) => n.images || []);       // the pictures that came with Teams messages, first
     for (const a of images) names.push((await api('api/attach', { id: current.id, data: a.b64 })).name);
     await api('api/send', { id: current.id, text, enter: true, images: names });
     setTimeout(refreshChat, 300);
@@ -1356,9 +1356,12 @@ function projectName(p) {
   return folder.toLowerCase() === p.name.toLowerCase() ? p.name : `${folder}, the ${p.name} list`;
 }
 
-function openNew(prompt) {
+let newImages = [];             // pictures to give the agent that's being started (they came with Teams messages)
+
+function openNew(prompt, images) {
   const d = agentsData;
   if (!d) return;
+  newImages = Array.isArray(images) ? images : [];
   const proj = $('#new-project'), agent = $('#new-agent');
   proj.replaceChildren(...d.projects.map((p) => new Option(projectName(p), p.id)));
   agent.replaceChildren(...d.agents.map((a) => new Option(a.name, a.id)));
@@ -1382,7 +1385,7 @@ async function startNew(ev) {
   store('ideas-remote-agent', agent);
   $('#new-start').disabled = true;
   try {
-    const j = await api('api/start', { project, agent, prompt: $('#new-prompt').value, cols: phoneCols() });
+    const j = await api('api/start', { project, agent, prompt: $('#new-prompt').value, cols: phoneCols(), images: newImages });
     shut($('#new-dialog'));
     const p = agentsData.projects.find((x) => x.id === project);
     if (j.id) openSession({ id: j.id, agent, name: p ? p.name : '', folder: '', state: 'working', ours: true, control: true,
@@ -1478,7 +1481,7 @@ function wire() {
   $('#attach-btn').addEventListener('click', () => {
     const pick = () => $('#attach-file').click();
     if (homeData && !homeData.lists.some((l) => l.kind === 'teams')) pick();      // no Teams in Ideas: images only
-    else menu([['Photo or Image', pick], ['Messages from a Teams Chat', attachTeams]]);
+    else menu([['Photo or Image', pick], ['Teams Messages', attachTeams]]);
   });
   $('#attach-file').addEventListener('change', (ev) => { attach(imageFiles(ev.target.files)); ev.target.value = ''; });
   const prompt = $('#prompt');

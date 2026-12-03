@@ -35,6 +35,7 @@ closed, until you turn Remote Access off.
 
 import base64
 import contextlib
+import datetime as dt
 import fcntl
 import glob
 import hashlib
@@ -710,6 +711,7 @@ KEYS = {"enter": "Enter", "esc": "Escape", "up": "Up", "down": "Down", "left": "
 
 
 UPLOADS = os.path.join(REMOTE_DIR, "uploads")       # images sent from the phone, for the agent to open
+PICTURE_SHOWN = 3 << 20     # a Teams picture bigger than this isn't shown on the phone (it's still sent)
 
 
 def save_upload(data_b64):
@@ -723,10 +725,21 @@ def save_upload(data_b64):
     return os.path.basename(chat.save_upload(UPLOADS, data))
 
 
+IMAGES_AT_ONCE = 16         # with one message: six from the phone, and those of the Teams messages
+TEAMS_PICTURES = 10         # of them, from the Teams messages chosen at one time
+
+
+def upload_paths(names):
+    """Where the images of those names are: ones the phone sent (save_upload) or that came with Teams
+    messages (teams_take), and nothing else."""
+    paths = [os.path.join(UPLOADS, n) for n in names
+             if re.fullmatch(r"(phone|teams)-[0-9a-f-]+\.(jpg|png|gif|webp)", n or "")]
+    return [p for p in paths if os.path.exists(p)][:IMAGES_AT_ONCE]
+
+
 def send_text(session_id, text, enter=True, images=()):
     s = find_session(session_id, screen=False)
-    paths = [os.path.join(UPLOADS, n) for n in images if re.fullmatch(r"phone-[0-9a-f-]+\.jpg", n or "")]
-    paths = [p for p in paths if os.path.exists(p)]
+    paths = upload_paths(images)
     if not s["control"]:                    # in its own terminal window: typed there
         try:
             chat.type_text(s["pid"], text, enter, pasted=paths)
@@ -791,7 +804,10 @@ def projects(data_file):
             data = json.load(f)
     except (OSError, ValueError):
         data = {}
-    for lst in data.get("lists") or ():
+    # Two lists can share a folder (BCloud and Teams, say): it's offered once, as your own list rather than
+    # as Canvas, Teams or another built-in one.
+    lists = [lst for lst in data.get("lists") or () if isinstance(lst, dict)]
+    for lst in sorted(lists, key=lambda lst: bool(lst.get("kind"))):
         folder = lst.get("folder")
         if folder and folder not in seen and os.path.isdir(folder):
             seen.add(folder)
@@ -811,11 +827,14 @@ def launchers():
     return _launchers["found"]
 
 
-def start_session(data_file, project_id, agent, prompt, cols=None):
+def start_session(data_file, project_id, agent, prompt, cols=None, images=()):
     proj = next((p for p in projects(data_file) if p["id"] == project_id), None)
     if not proj:
         raise Problem("That project isn't linked to a folder any more")
-    return start_in_folder(agent, proj["folder"], prompt, cols=cols)
+    paths = upload_paths(images)
+    if paths and agent != "codex":          # Codex takes images when it starts; the others are told where they are
+        prompt = (prompt or "").rstrip() + "\n\nThe pictures are in these files:\n" + "\n".join(paths)
+    return start_in_folder(agent, proj["folder"], prompt, images=paths, cols=cols)
 
 
 def start_in_folder(agent, folder, prompt, extra_dirs=(), images=(), marker=None, cols=None):
@@ -959,6 +978,168 @@ def set_terminal_hook(on):
 
 # --------------------------------------------------------------------------- the web server
 
+# --------------------------------------------------------------------------- Teams chats, to choose messages from
+
+class Waiting(Exception):
+    """Teams hasn't answered yet: ask again."""
+
+
+def teams_reader_command(account=None):
+    """How the Teams reader is started (ideas_teams --serve): in the Python that has Playwright, and with
+    systemd as a unit of its own, since Chrome needs far more memory than this service is allowed."""
+    import ideas_orders as orders       # standard library only
+    if not orders.runtime_ready():
+        raise Problem("Press Fetch in the Teams list in Ideas on your computer once, then try again.")
+    args = [orders.runtime_python(), "-I", os.path.join(HERE, "ideas_teams.py"), "--serve"]
+    if account:
+        args.append(f"--account={account}")
+    if shutil.which("systemd-run"):
+        args = ["systemd-run", "--user", "--quiet", "--wait", "--pipe", "--collect",
+                "--description=Ideas: Teams for your phone", *args]
+    return args
+
+
+class TeamsReader:
+    """Your recent Teams chats and their messages, read while the phone is choosing some.
+
+    The reader (ideas_teams.serve: Chrome with no window, reading only, nothing marked as read) is started
+    by the first question and closes by itself when no more come.  A question Teams is slow to answer raises
+    Waiting; asked again, it gets the answer that came in the meantime."""
+
+    FRESH = {"chats": 40, "messages": 15, "picture": 3600, "take": 300}     # seconds an answer is good for
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.proc = None
+        self.jobs = {}              # question -> {"n", "done", "res", "proc"}
+        self.kept = {}              # question -> (when, answer)
+        self.n = 0
+
+    def _start(self, account):
+        try:
+            proc = subprocess.Popen(teams_reader_command(account), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, text=True)
+        except OSError as e:
+            raise Problem("Teams couldn't be opened on your computer") from e
+        self.proc = proc
+        threading.Thread(target=self._read, args=(proc,), daemon=True).start()
+
+    def _read(self, proc):
+        why = "Teams closed on your computer. Try again"
+        for line in proc.stdout:
+            try:
+                m = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(m, dict):
+                continue
+            if "ready" in m:
+                if not m["ready"]:
+                    why = str(m.get("error") or why)
+                    break
+                continue
+            with self.lock:
+                key = next((k for k, j in self.jobs.items() if j["n"] == m.get("n") and j["proc"] is proc), None)
+                if key:
+                    self._done(key, m)
+        with self.lock:
+            if self.proc is proc:
+                self.proc = None
+            for key in [k for k, j in self.jobs.items() if j["proc"] is proc]:
+                self._done(key, {"ok": False, "error": why})
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            proc.stdin.close()
+            proc.wait(timeout=20)
+
+    def _done(self, key, res):
+        job = self.jobs.pop(key)
+        self.kept[key] = (time.time(), res)
+        job["res"] = res
+        job["done"].set()
+
+    def ask(self, what, account=None, wait=15):
+        key = json.dumps(what, sort_keys=True)
+        now = time.time()
+        with self.lock:
+            for k in [k for k, (at, _) in self.kept.items() if now - at > 3600]:
+                del self.kept[k]
+            hit = self.kept.get(key)
+            # An answer is kept a while (a refusal a few seconds: long enough for whoever was waiting for it).
+            if hit and now - hit[0] < (self.FRESH.get(what.get("do"), 0) if hit[1].get("ok") else 4):
+                job, res = None, hit[1]
+            else:
+                job = self.jobs.get(key)
+                if not job:
+                    if not self.proc or self.proc.poll() is not None:
+                        self._start(account)
+                    self.n += 1
+                    job = self.jobs[key] = {"n": self.n, "done": threading.Event(), "res": None, "proc": self.proc}
+                    try:
+                        self.proc.stdin.write(json.dumps({**what, "n": job["n"]}) + "\n")
+                        self.proc.stdin.flush()
+                    except (OSError, ValueError) as e:
+                        del self.jobs[key]
+                        raise Problem("Teams closed on your computer. Try again") from e
+        if job:
+            if not job["done"].wait(wait):
+                raise Waiting()
+            res = job["res"]
+        if not res.get("ok"):
+            raise Problem(str(res.get("error") or "Teams couldn't be read"))
+        return res
+
+    def close(self):
+        with self.lock:
+            proc, self.proc = self.proc, None
+        if proc:
+            with contextlib.suppress(OSError):
+                proc.stdin.close()          # the reader ends when its questions do
+
+
+def _local_time(stamp):
+    """"3 Dec, 10:02" for a time as Teams gives it (2026-12-03T09:02:11.5Z), in this computer's time zone."""
+    try:
+        t = dt.datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).astimezone()
+    except ValueError:
+        return ""
+    return f"{t.day} {t.strftime('%b, %H:%M')}"
+
+
+def teams_text(title, messages):
+    """The messages you chose (ideas_teams.Reader.take), as an agent reads them: (text, names of the
+    pictures that go with it, what it is in a few words)."""
+    lines, pictures, files = [], [], 0
+    for m in messages:
+        who = (m.get("from") or "Someone") + (" (me)" if m.get("mine") else "")
+        quote = m.get("quote") if isinstance(m.get("quote"), dict) else None
+        said = " ".join((quote.get("text") or "").split())[:200] if quote else ""
+        words = [f"(replying to “{said}”)" if said else "", (m.get("text") or "").strip(),
+                 *["[picture]"] * len(m.get("saved") or ()),
+                 *["[a picture that couldn't be read]"] * int(m.get("missed") or 0)]
+        when, mine = _local_time(m.get("time")), m.get("files") or ()
+        said = " ".join(w for w in words if w) or ("sent a file" if len(mine) == 1 else "sent files" if mine else "")
+        lines.append((f"[{when}] " if when else "") + f"{who}: {said}")
+        for f in mine:
+            files += 1
+            lines.append(f"    file: {f.get('name')}" + (f" ({f['url']})" if f.get("url") else ""))
+        pictures += m.get("saved") or []
+    n, sent = len(messages), pictures[:TEAMS_PICTURES]
+    count = lambda k, word: f"{k} {word}{'' if k == 1 else 's'}"       # noqa: E731
+    text = f"From my Teams chat “{title}” ({'one message' if n == 1 else f'{n} messages'}):\n\n" + "\n".join(lines)
+    if sent:
+        text += ("\n\n" + ("The picture from these messages is attached." if len(pictures) == 1 else
+                            f"The {len(sent)} pictures from these messages are attached, in the order they appear."
+                            if len(sent) == len(pictures) else
+                            f"The first {len(sent)} of the {len(pictures)} pictures in these messages are attached, "
+                            "in the order they appear."))
+    if files:
+        text += ("\n\n" if not sent else " ") + ("The file isn't attached: only its name and link."
+                                                 if files == 1 else "The files aren't attached: only their names and links.")
+    sub = ", ".join(x for x in (count(n, "message"), count(len(sent), "picture") if sent else "",
+                                count(files, "file") if files else "") if x)
+    return text, sent, sub
+
+
 class Devices:
     """Who is asking: the linked device whose key the request carries (remote.json is read
     again whenever it changes, so unlinking takes effect at once).  Notes when and from where each was
@@ -1039,8 +1220,18 @@ SECURITY_HEADERS = {
 }
 
 
-def make_handler(data_file, devs):
+def make_handler(data_file, devs, teams=None):
     app = web.App(data_file, start_agent=start_in_folder, agents=launchers)
+    teams = teams or TeamsReader()
+
+    def ask_teams(what, wait=15):
+        """Ask the Teams reader, if Teams is turned on in Ideas."""
+        with app.lock:
+            app.store.reload()
+            if not (app.store.list_of_kind("teams") and app.store.module_on("teams")):
+                raise Problem("Teams isn’t turned on in Ideas on your computer.")
+            account = app.store.settings.get("teams_account")
+        return teams.ask(what, account, wait)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "Ideas"
@@ -1162,8 +1353,22 @@ def make_handler(data_file, devs):
                 elif url.path == "/api/image":          # …and an attached image
                     data, ctype = app.image(dev["id"], q.get("name", ""), q.get("small") == "1")
                     self._send(200, data, ctype, cache="private, max-age=86400")
+                elif url.path == "/api/teams/chats":    # Teams, to choose messages from: your recent chats…
+                    self._send(200, {"chats": ask_teams({"do": "chats"})["chats"]})
+                elif url.path == "/api/teams/messages":     # …the newest messages of one…
+                    res = ask_teams({"do": "messages", "chat": q.get("chat", "")})
+                    self._send(200, {k: res[k] for k in ("chat", "title", "kind", "messages")})
+                elif url.path == "/api/teams/picture":      # …and a picture in one of them
+                    res = ask_teams({"do": "picture", "chat": q.get("chat", ""), "id": q.get("id", ""),
+                                     "i": int(q.get("i") or 0)}, wait=20)
+                    if os.path.getsize(res["path"]) > PICTURE_SHOWN:
+                        raise Problem("That picture is too big to show here. It still goes to the agent")
+                    with open(res["path"], "rb") as f:
+                        self._send(200, f.read(), res["type"], cache="private, max-age=3600")
                 else:
                     self._error(404, "Not found")
+            except Waiting:
+                self._send(200, {"wait": True})
             except (Problem, web.Problem) as e:
                 self._error(409, str(e))
             except (OSError, ValueError, KeyError) as e:
@@ -1204,7 +1409,7 @@ def make_handler(data_file, devs):
                 if path == "/api/send":
                     sid = str(body.get("id"))
                     text = str(body.get("text") or "")
-                    images = [str(n) for n in body.get("images") or ()][:6]
+                    images = [str(n) for n in body.get("images") or ()][:IMAGES_AT_ONCE]
                     send_text(sid, text, bool(body.get("enter", True)), images)
                     audit(dev, self.ip, "typed", f"{sid}: {text}" + (" ⏎" if body.get("enter", True) else "")
                           + (f" (+{len(images)} image{'s' if len(images) > 1 else ''})" if images else ""))
@@ -1222,9 +1427,19 @@ def make_handler(data_file, devs):
                     send_key(str(body.get("id")), str(body.get("key")))
                     audit(dev, self.ip, "pressed", f"{body.get('id')}: {body.get('key')}")
                     self._send(200, {"ok": True})
+                elif path == "/api/teams/take":     # the Teams messages chosen, for an agent
+                    ids = [str(i) for i in body.get("ids") or ()][:80]
+                    os.makedirs(UPLOADS, mode=0o700, exist_ok=True)
+                    res = ask_teams({"do": "take", "chat": str(body.get("chat") or ""), "ids": ids, "into": UPLOADS},
+                                    wait=20)
+                    title = str(body.get("title") or "")[:160] or "Teams"
+                    text, images, sub = teams_text(title, res["messages"])
+                    audit(dev, self.ip, "took Teams messages for an agent", f"{title}: {sub}")
+                    self._send(200, {"text": text, "images": images, "label": title, "sub": sub})
                 elif path == "/api/start":
                     sid = start_session(data_file, str(body.get("project")), str(body.get("agent")),
-                                        str(body.get("prompt") or ""), body.get("cols"))
+                                        str(body.get("prompt") or ""), body.get("cols"),
+                                        [str(n) for n in body.get("images") or ()])
                     audit(dev, self.ip, "started", f"{body.get('agent')} in {body.get('project')}: "
                                                    f"{body.get('prompt') or ''}")
                     self._send(200, {"ok": True, "id": sid})
@@ -1241,6 +1456,8 @@ def make_handler(data_file, devs):
                     self._send(200, {"ok": True})
                 else:
                     self._error(404, "Not found")
+            except Waiting:
+                self._send(200, {"wait": True})
             except (Problem, web.Problem) as e:
                 self._error(409, str(e))
             except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as e:

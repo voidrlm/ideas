@@ -23,6 +23,10 @@ chat:    {"id", "kind", "title", "url", "time", "unread", "messages": [message, 
 message: {"id", "from", "time", "text", "quote": {"from", "text"} | null, "url"}       oldest first
 
     ~/.local/share/ideas/orders-runtime/bin/python ideas_teams.py [--chats] [--show]
+
+--serve keeps the same read-only Chrome open for a while and answers questions, a line of JSON each, for
+choosing messages on the phone: your recent chats, a chat's latest messages (yours too, with their
+pictures and the names of their files), and the pictures themselves.  See serve().
 """
 
 import asyncio
@@ -30,6 +34,7 @@ import base64
 import contextlib
 import datetime as dt
 import fcntl
+import hashlib
 import html
 import json
 import os
@@ -144,12 +149,13 @@ def message_text(msg):
     return html_text(split_quote(msg.get("content") or "")[0])
 
 
-def html_text(body):
-    """Plain text of some HTML: tags dropped, entities decoded, whitespace tidied."""
+def html_text(body, image="[image]"):
+    """Plain text of some HTML: tags dropped, entities decoded, whitespace tidied.  image: what stands
+    for a picture, or a function of the <img> tag that says."""
     body = body or ""
     body = re.sub(r"(?is)<(script|style)\b.*?</\1>", "", body)
     body = re.sub(r"(?i)<br\s*/?>|</(p|div|li|blockquote)>", "\n", body)
-    body = re.sub(r"(?i)<img\b[^>]*>", "[image]", body)
+    body = re.sub(r"(?i)<img\b[^>]*>", (lambda m: image(m.group(0))) if callable(image) else image, body)
     body = html.unescape(re.sub(r"<[^>]+>", "", body))
     lines = [re.sub(r"[ \t ]+", " ", line).strip() for line in body.splitlines()]
     return "\n".join(line for line in lines if line).strip()
@@ -190,6 +196,145 @@ def chat_entry(conv, messages):
     last = messages[-1]
     return {"id": conv["id"], "kind": conversation_kind(conv), "title": title.strip(),
             "url": last["url"], "time": last["time"], "unread": len(messages), "messages": messages}
+
+
+# --------------------------------------------------------------------------- a chat, to choose messages from
+
+RECENT_CHATS = 200       # chats offered, newest first (Teams lists that many)
+THREAD_SIZE = 60         # newest messages of the chat you open
+NAME_PAGE = 20           # messages read from a chat only to learn who it's with
+IDLE = 100               # seconds --serve stays open with nothing asked
+MEDIA_HOSTS = (".asm.skype.com", ".asyncgw.teams.microsoft.com")       # where Teams keeps a chat's pictures
+MEDIA_LIMIT = 12 << 20
+MEDIA_KINDS = ((b"\xff\xd8\xff", "jpg", "image/jpeg"), (b"\x89PNG\r\n", "png", "image/png"),
+               (b"GIF8", "gif", "image/gif"), (b"RIFF", "webp", "image/webp"))
+NOT_SHOWN = ("RichText/Media_Call",)        # recordings and voicemail: nothing to read
+
+IMG_TAG = re.compile(r"(?is)<img\b[^>]*>")
+ATTRIBUTE = re.compile(r'([a-zA-Z_:-]+)\s*=\s*"([^"]*)"')
+
+
+def _attributes(tag):
+    return {k.lower(): html.unescape(v) for k, v in ATTRIBUTE.findall(tag)}
+
+
+def _is_media(url):
+    u = urllib.parse.urlsplit(url or "")
+    return u.scheme == "https" and (u.hostname or "").endswith(MEDIA_HOSTS)
+
+
+def message_pictures(content):
+    """The pictures pasted into a message: [{"url", "w", "h"}].  Emoji aren't pictures."""
+    out = []
+    for tag in IMG_TAG.findall(content or ""):
+        a = _attributes(tag)
+        if "emoji" not in a.get("itemtype", "").lower() and _is_media(a.get("src")):
+            out.append({"url": a["src"], "w": _num(a.get("width")), "h": _num(a.get("height"))})
+    return out
+
+
+def _picture_word(tag):
+    """What an <img> reads as: an emoji is itself, a picture that message_pictures() found is nothing."""
+    a = _attributes(tag)
+    if "emoji" in a.get("itemtype", "").lower():
+        return a.get("alt") or ""
+    return "" if _is_media(a.get("src")) else "[image]"
+
+
+def message_files(msg):
+    """The documents attached to a message: [{"name", "type", "url"}]."""
+    raw = (msg.get("properties") or {}).get("files")
+    try:
+        files = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return []
+    out = []
+    for f in files if isinstance(files, list) else ():
+        if not isinstance(f, dict):
+            continue
+        info = f.get("fileInfo") if isinstance(f.get("fileInfo"), dict) else {}
+        name = str(f.get("fileName") or f.get("title") or "").strip()
+        url = next((u for u in (info.get("shareUrl"), f.get("objectUrl"), info.get("fileUrl"))
+                    if isinstance(u, str) and u.startswith("https://")), "")
+        if name:
+            out.append({"name": name[:200], "type": str(f.get("fileType") or f.get("type") or "")[:12].lower(),
+                        "url": url})
+    return out
+
+
+def sender_id(msg):
+    """Who wrote a message: the object id at the end of …/contacts/8:orgid:<id>."""
+    return (msg.get("from") or "").rstrip("/").rsplit(":", 1)[-1].lower()
+
+
+def thread_messages(messages, me):
+    """A chat's messages as they're shown for choosing, oldest first, yours too:
+    {"id", "from", "mine", "time", "text", "quote", "pictures": [{"url", "w", "h"}], "files": [...]}"""
+    out = []
+    for m in messages:
+        kind = m.get("messagetype") or ""
+        if not kind.startswith(MESSAGE_TYPES) or kind.startswith(NOT_SHOWN):
+            continue
+        if (m.get("properties") or {}).get("deletetime"):
+            continue
+        own, quote = split_quote(m.get("content") or "")
+        text, pictures, files = html_text(own, _picture_word), message_pictures(own), message_files(m)
+        if not (text or pictures or files):
+            continue
+        out.append({"id": str(m["id"]), "from": (m.get("imdisplayname") or "").strip(), "mine": _from_me(m, me),
+                    "time": m.get("originalarrivaltime") or m.get("composetime") or "",
+                    "text": text, "quote": quote, "pictures": pictures, "files": files})
+    out.sort(key=lambda m: _num(m["id"]))
+    return out
+
+
+def _last_time(conv):
+    last = conv.get("lastMessage") or {}
+    return last.get("originalarrivaltime") or last.get("composetime") or ""
+
+
+def recent_conversations(convs):
+    """The chats and meeting chats you could open in Teams, newest first."""
+    found = [c for c in convs
+             if c.get("id") and not c["id"].startswith(SYSTEM_PREFIX) and not _hidden(c)
+             and conversation_kind(c) != "channel" and (c.get("lastMessage") or {}).get("id")]
+    found.sort(key=_last_time, reverse=True)
+    return found[:RECENT_CHATS]
+
+
+def other_person(conv, me):
+    """In a chat between two people (19:<id>_<id>@unq.gbl.spaces): the one who isn't you."""
+    m = re.fullmatch(r"19:([0-9a-f-]{36})_([0-9a-f-]{36})@unq\.gbl\.spaces", (conv.get("id") or "").lower())
+    if not m or not me:
+        return ""
+    a, b = m.groups()
+    return b if a == me.lower() else a if b == me.lower() else ""
+
+
+def chat_title(conv, me, names, spoke=()):
+    """What a chat goes by: its topic, the person it's with, or the people who wrote in it lately.
+    names: object id -> name, from every message seen; spoke: ids of this chat's recent senders."""
+    props = conv.get("threadProperties") or {}
+    topic = (props.get("topic") or props.get("spaceThreadTopic") or "").strip()
+    if topic:
+        return topic
+    other = other_person(conv, me)
+    if other:
+        return names.get(other, "")
+    people = [names[i] for i in dict.fromkeys(spoke) if i != (me or "").lower() and names.get(i)]
+    return ", ".join(people[:3]) + (" and others" if len(people) > 3 else "")
+
+
+def chat_row(conv, me, title):
+    last = conv.get("lastMessage") or {}
+    said = ""
+    if (last.get("messagetype") or "").startswith(MESSAGE_TYPES):
+        own = split_quote(last.get("content") or "")[0]
+        said = html_text(own, lambda tag: _picture_word(tag) or " Picture ")
+        said = re.sub(r"\s+", " ", said).strip()[:140] or ("Sent a file" if message_files(last) else "")
+    return {"id": conv["id"], "kind": conversation_kind(conv), "title": title or "Chat", "time": _last_time(conv),
+            "said": said, "by": (last.get("imdisplayname") or "").strip(), "mine": _from_me(last, me),
+            "unread": might_be_unread(conv, me)}
 
 
 # --------------------------------------------------------------------------- Teams in Chrome
@@ -355,6 +500,239 @@ async def fetch_unread(ctx, chats_only=False, account=None):
     return chats, sorted(set(t.refused))
 
 
+class Reader:
+    """What --serve answers with: your recent chats, a chat's messages, their pictures.  Reads only."""
+
+    def __init__(self, ctx, account=None):
+        self.teams = Teams(ctx, account)
+        self.ctx = ctx
+        self.token = self.base = self.me = ""
+        self.convs = {}             # the chats that were listed: nothing else is ever asked for
+        self.names = {}             # object id -> name
+        self.threads = {}           # chat id -> its messages as last read
+        self.cache = os.path.join(orders.CACHE, "teams-media")
+
+    async def start(self):
+        t = self.teams
+        await t.start()
+        info = await t.stored_token() or await t.renewed_token()
+        self.token = info["token"]
+        self.me = (token_claims(self.token).get("oid") or "").lower()
+        self.base = f"/api/chatsvc/{info.get('region') or 'amer'}/v1/users/ME/conversations"
+        os.makedirs(self.cache, mode=0o700, exist_ok=True)
+        for name in os.listdir(self.cache):         # pictures looked at on the phone: a day is plenty
+            with contextlib.suppress(OSError):
+                if time.time() - os.path.getmtime(os.path.join(self.cache, name)) > 86400:
+                    os.remove(os.path.join(self.cache, name))
+
+    def _learn(self, messages):
+        for m in messages:
+            who, name = sender_id(m), (m.get("imdisplayname") or "").strip()
+            if who and name:
+                self.names[who] = name
+
+    async def _messages(self, convs, size):
+        """The newest `size` messages of each of `convs`, six chats at a time."""
+        out = {}
+        for i in range(0, len(convs), 6):
+            batch = convs[i:i + 6]
+            answers = await self.teams.get(self.token, [
+                f"{self.base}/{urllib.parse.quote(c['id'], safe='')}/messages?view=msnp24Equivalent&pageSize={size}"
+                for c in batch])
+            for conv, a in zip(batch, answers):
+                if a.get("status") in (401, 403):
+                    raise Problem("Teams refused the sign-in. Open Teams in Chrome once, then try again")
+                out[conv["id"]] = (a.get("data") or {}).get("messages") or []
+                self._learn(out[conv["id"]])
+        return out
+
+    async def chats(self):
+        (listing,) = await self.teams.get(self.token, [f"{self.base}?view=msnp24Equivalent&pageSize=200"])
+        if listing["status"] in (401, 403):
+            raise Problem("Teams refused the sign-in. Open Teams in Chrome once, then try again")
+        if listing["status"] != 200:
+            raise Problem(f"Teams answered {listing['status']} for your chats")
+        every = listing["data"].get("conversations") or []
+        self._learn(c.get("lastMessage") or {} for c in every)
+        convs = recent_conversations(every)
+        self.convs = {c["id"]: c for c in convs}
+        # A chat with no topic is named after who's in it, and the list of chats doesn't say: the chats
+        # whose newest message doesn't give it away are looked into.
+        unnamed = [c for c in convs if not chat_title(c, self.me, self.names)]
+        seen = await self._messages(unnamed, NAME_PAGE) if unnamed else {}
+        rows = []
+        for c in convs:
+            spoke = [sender_id(m) for m in reversed(seen.get(c["id"]) or [c.get("lastMessage") or {}])]
+            rows.append(chat_row(c, self.me, chat_title(c, self.me, self.names, spoke)))
+        return {"chats": rows}
+
+    async def messages(self, chat):
+        if chat not in self.convs:          # this reader was opened after the chats were listed
+            await self.chats()
+        conv = self.convs.get(chat)
+        if not conv:
+            raise Problem("That chat isn't in the list any more. Close this and open it again")
+        raw = (await self._messages([conv], THREAD_SIZE))[chat]
+        self.threads[chat] = thread_messages(raw, self.me)
+        spoke = [sender_id(m) for m in reversed(raw)]
+        return {"chat": chat, "title": chat_title(conv, self.me, self.names, spoke) or "Chat",
+                "kind": conversation_kind(conv), "messages": self.threads[chat]}
+
+    async def _picture(self, url):
+        """(bytes, extension, content type) of one of a chat's pictures, or None."""
+        if not _is_media(url):
+            return None
+        for headers in ({}, {"Authorization": "Bearer " + self.token}):
+            try:
+                r = await self.ctx.request.get(url, headers=headers, max_redirects=2, timeout=25000)
+            except Exception:           # noqa: BLE001 — a picture that can't be had is left out
+                return None
+            if r.status in (401, 403):
+                continue
+            if r.status != 200:
+                return None
+            data = await r.body()
+            kind = next(((ext, ctype) for magic, ext, ctype in MEDIA_KINDS if data.startswith(magic)), None)
+            return (data, *kind) if kind and len(data) <= MEDIA_LIMIT else None
+        return None
+
+    async def _find(self, chat, mid):
+        if chat not in self.threads:
+            await self.messages(chat)
+        m = next((m for m in self.threads.get(chat) or () if m["id"] == str(mid)), None)
+        if not m:
+            raise Problem("That message isn't there any more. Close this and open the chat again")
+        return m
+
+    async def picture(self, chat, mid, n):
+        """One picture, kept in a file for the phone to be shown: {"path", "type"}."""
+        pictures = (await self._find(chat, mid))["pictures"]
+        if not 0 <= n < len(pictures):
+            raise Problem("No such picture")
+        url = pictures[n]["url"]
+        stem = os.path.join(self.cache, hashlib.sha256(url.encode()).hexdigest()[:32])
+        for _, ext, ctype in MEDIA_KINDS:
+            if os.path.exists(f"{stem}.{ext}"):
+                return {"path": f"{stem}.{ext}", "type": ctype}
+        got = await self._picture(url)
+        if not got:
+            raise Problem("That picture couldn't be read")
+        data, ext, ctype = got
+        _write_private(f"{stem}.{ext}", data)
+        return {"path": f"{stem}.{ext}", "type": ctype}
+
+    async def take(self, chat, ids, into):
+        """The messages you chose, their pictures saved in `into` for an agent to open ("saved": the
+        files' names, in order; a picture that couldn't be read is left out)."""
+        if not os.path.isdir(into):
+            raise Problem("Nowhere to keep the pictures")
+        chosen = [await self._find(chat, i) for i in dict.fromkeys(str(i) for i in ids)]
+        chosen.sort(key=lambda m: _num(m["id"]))
+        out = []
+        for m in chosen:
+            saved = []
+            for p in m["pictures"]:
+                got = await self._picture(p["url"])
+                if got:
+                    name = f"teams-{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(3).hex()}.{got[1]}"
+                    _write_private(os.path.join(into, name), got[0])
+                    saved.append(name)
+            out.append({**{k: v for k, v in m.items() if k != "pictures"}, "saved": saved,
+                        "missed": len(m["pictures"]) - len(saved)})
+        conv = self.convs.get(chat) or {}
+        return {"chat": chat, "messages": out}
+
+    async def answer(self, q):
+        do = q.get("do")
+        if do == "chats":
+            return await self.chats()
+        if do == "messages":
+            res = await self.messages(str(q.get("chat") or ""))
+            # The phone is told how big a picture is, not where Teams keeps it.
+            return {**res, "messages": [{**m, "pictures": [{"w": p["w"], "h": p["h"]} for p in m["pictures"]],
+                                         "files": [{"name": f["name"], "type": f["type"]} for f in m["files"]]}
+                                        for m in res["messages"]]}
+        if do == "picture":
+            return await self.picture(str(q.get("chat") or ""), q.get("id"), _num(q.get("i")))
+        if do == "take":
+            return await self.take(str(q.get("chat") or ""), list(q.get("ids") or ())[:THREAD_SIZE],
+                                   str(q.get("into") or ""))
+        raise Problem("Unknown question")
+
+
+def _write_private(path, data):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+
+async def serve(account=None):
+    """--serve: answer questions until nothing has been asked for IDLE seconds, or stdin closes.
+
+    In, a line each:  {"n": 1, "do": "chats"} | {"do": "messages", "chat"} | {"do": "picture", "chat", "id", "i"}
+                      | {"do": "take", "chat", "ids": [...], "into": folder}
+    Out, a line each: {"n": 1, "ok": true, ...} | {"n": 1, "ok": false, "error"}
+    The first line out is {"ready": true}, or {"ready": false, "error"} and that's the end.
+    """
+    from playwright.async_api import async_playwright
+
+    def say(out):
+        sys.stdout.write(json.dumps(out) + "\n")
+        sys.stdout.flush()
+
+    loop = asyncio.get_running_loop()
+    lines = asyncio.StreamReader(limit=1 << 20)
+    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(lines), sys.stdin)
+    proc = None
+    with profile_lock(timeout=60):
+        try:
+            root, prof = orders.pick_profile(COOKIE_DOMAINS, "No Chrome profile found. Sign in to Teams in "
+                                                             "Google Chrome first.")
+            orders.prepare_profile(root, prof, PROFILE)
+            proc, port = orders.start_chrome(orders.chrome_binary(root), show=False, profile=PROFILE,
+                                             extra=["--disable-shared-workers"])
+            async with async_playwright() as p:
+                browser = await p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+                reader = Reader(browser.contexts[0], account)
+                try:
+                    await reader.start()
+                except orders.NeedAccount:
+                    say({"ready": False, "error": "Pick your Microsoft account in Ideas on your computer first "
+                                                  "(open the Teams list and press Fetch)."})
+                    return
+                except Problem as e:
+                    say({"ready": False, "error": str(e)})
+                    return
+                say({"ready": True})
+                while True:
+                    try:
+                        line = await asyncio.wait_for(lines.readline(), IDLE)
+                    except asyncio.TimeoutError:
+                        break
+                    if not line:
+                        break
+                    try:
+                        q = json.loads(line)
+                        n = q.get("n")
+                    except (ValueError, AttributeError):
+                        continue
+                    try:
+                        say({"n": n, "ok": True, **(await reader.answer(q))})
+                    except Problem as e:
+                        say({"n": n, "ok": False, "error": str(e)})
+                    except Exception as e:      # noqa: BLE001 — one question going wrong doesn't end the rest
+                        say({"n": n, "ok": False, "error": f"Teams: {e}"[:300]})
+                with contextlib.suppress(Exception):
+                    await browser.close()
+        finally:
+            if proc:
+                proc.terminate()
+                try:
+                    proc.wait(10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+
 @contextlib.contextmanager
 def profile_lock(timeout=240):
     """One Chrome at a time in PROFILE: fetching chats and ideas_presence's sign-in share it."""
@@ -415,6 +793,14 @@ def run(account=None, timeout=180, chats_only=False):
 
 def main():
     account = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--account=")), None)
+    if "--serve" in sys.argv:
+        try:
+            asyncio.run(serve(account))
+        except Problem as e:
+            print(json.dumps({"ready": False, "error": str(e)}), flush=True)
+        except Exception as e:      # noqa: BLE001
+            print(json.dumps({"ready": False, "error": f"Teams: {e}"[:300]}), flush=True)
+        return
     try:
         out = asyncio.run(fetch_all(show="--show" in sys.argv, chats_only="--chats" in sys.argv, account=account))
     except orders.NeedAccount as e:

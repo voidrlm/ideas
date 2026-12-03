@@ -161,7 +161,7 @@ class App:
             d.update(fetched=True)
         if it.get("teams_chat"):
             d.update(fetched=True, unread=it.get("unread") or 0, when=it.get("teams_time") or "",
-                     what=it.get("teams_kind") or "",
+                     what=it.get("teams_kind") or "", chat=it.get("teams_chat") or "",
                      messages=[{"from": m.get("from") or "", "time": m.get("time") or "", "text": m.get("text") or "",
                                 "quote": m.get("quote") or ""} for m in core.chat_messages(it)[-40:]])
         return d

@@ -679,19 +679,95 @@ dialog.sheet.tall .grabber { flex: none; margin-bottom: 2px; }
 .images { display: flex; flex-wrap: wrap; gap: 9px; margin: 6px 0 15px; }
 .images .add { border: 1.5px dashed color-mix(in srgb, var(--muted) 60%, transparent); background: none; color: var(--muted); display: grid; place-items: center; padding: 0; }
 .thread { display: flex; flex-direction: column; gap: 8px; margin: 6px 0 16px; }
-/* choosing which messages of a chat go to an agent: the chosen ones are lit, the rest stand back */
-.thread.choose .m {
-  display: block; border: none; text-align: left; font: inherit; font-size: 16px; color: inherit; opacity: 0.4;
-  transition: opacity 0.18s, background 0.18s, box-shadow 0.18s;
+.sheet .tsend { display: block; width: 100%; margin: 0 0 18px; }
+
+/* ---- Teams, to choose messages from: it looks like Teams so you know where you are ---- */
+.sheet-body.teams {
+  --tp: #5b5fc7; --tp-ink: #4f52b2; --mine: #e8ebfa; --theirs: #f5f5f5;
+  padding: 0; display: flex; flex-direction: column;
 }
-.thread.choose .m.on { opacity: 1; background: color-mix(in srgb, var(--tint) 15%, var(--field)); box-shadow: inset 3.5px 0 0 var(--tint); }
-.thread.choose .m:active { transform: scale(0.985); }
-.picker { margin-bottom: 18px; }
-.picker .facts { margin-bottom: 8px; }
-.stack.chats { margin-top: 4px; }
-.stack.chats .btn { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; text-align: left; }
-.stack.chats .btn b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stack.chats .btn span { flex: none; font-size: 14px; font-weight: 500; color: var(--muted); }
+@media (prefers-color-scheme: dark) {
+  .sheet-body.teams { --tp: #7f85f5; --tp-ink: #a6abff; --mine: #2f3162; --theirs: rgba(255, 255, 255, 0.07); }
+}
+.sheet-body.teams > .empty { margin: auto 0; }
+.sheet-body.teams > .empty .btn { margin: 18px auto 0; display: block; }
+.sheet-body.teams .spinner { border-top-color: var(--tp); }
+.tface {
+  flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
+  font: 650 14.5px/1 system-ui, sans-serif; letter-spacing: 0.01em;
+  color: var(--face); background: color-mix(in srgb, var(--face) 17%, var(--surface));
+}
+.tface.meet { border-radius: 11px; }
+.tface.none { visibility: hidden; height: 0; }
+@media (prefers-color-scheme: dark) { .tface { color: color-mix(in srgb, var(--face) 45%, #fff); background: color-mix(in srgb, var(--face) 34%, var(--surface)); } }
+
+/* your chats */
+.tfind { position: sticky; top: 0; z-index: 2; flex: none; padding: 10px 16px; background: var(--surface); box-shadow: 0 0.5px 0 var(--line); }
+.tfind .search { display: flex; margin: 0; font-size: 17px; font-weight: 400; }
+.tchats { padding: 4px 0 calc(env(safe-area-inset-bottom) + 20px); }
+.tchat { display: flex; align-items: center; gap: 12px; width: 100%; border: none; background: none; color: inherit; font: inherit; text-align: left; padding: 9px 16px; }
+.tchat:active { background: var(--field); }
+.twords { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.ttop { display: flex; align-items: baseline; gap: 10px; }
+.ttop b { flex: 1; min-width: 0; font-size: 16px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ttop time { flex: none; font-size: 12.5px; color: var(--muted); }
+.tsaid { font-size: 14px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 1.3em; }
+.tchat.unread .ttop b { font-weight: 750; }
+.tchat.unread .tsaid { color: var(--ink); font-weight: 550; }
+.tchat.unread .ttop time { color: var(--tp-ink); font-weight: 650; }
+.tnone { text-align: center; color: var(--muted); padding: 44px 30px; font-size: 15px; }
+
+/* one chat */
+.thead { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 2px 6px 0; }
+.thead .link-btn { color: var(--tp-ink); font-size: 15px; }
+.tback { display: inline-flex; align-items: center; gap: 2px; }
+.tback .ic { width: 18px; height: 18px; }
+.tthread { flex: 1 0 auto; display: flex; flex-direction: column; justify-content: flex-end; padding: 0 0 12px; }
+.tday { display: flex; align-items: center; gap: 12px; margin: 14px 16px 6px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.tday::before, .tday::after { content: ""; flex: 1; height: 0.5px; background: var(--line); }
+.tmsg { display: flex; align-items: flex-start; gap: 8px; padding: 1.5px 14px 1.5px 10px; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: background 0.16s; }
+.tmsg.first { padding-top: 9px; }
+.tmsg.on { background: color-mix(in srgb, var(--tp) 9%, transparent); }
+.tmsg:focus-visible { outline: 2px solid var(--tp); outline-offset: -2px; }
+.ttick {
+  flex: none; align-self: center; width: 23px; height: 23px; border-radius: 50%; display: grid; place-items: center;
+  border: 1.5px solid color-mix(in srgb, var(--muted) 55%, transparent); color: transparent;
+  transition: background 0.16s, border-color 0.16s, transform 0.3s var(--pop);
+}
+.ttick .ic { width: 14px; height: 14px; stroke-width: 3; }
+.tmsg.on .ttick { background: #5b5fc7; border-color: #5b5fc7; color: #fff; transform: scale(1.08); }
+.tmsg .tface { width: 32px; height: 32px; font-size: 12px; margin-top: 19px; }
+.tcol { min-width: 0; max-width: calc(100% - 78px); display: flex; flex-direction: column; align-items: flex-start; }
+.tmsg.mine .tcol { margin-left: auto; align-items: flex-end; max-width: calc(100% - 64px); }
+.twho { display: flex; align-items: baseline; gap: 8px; margin: 0 2px 3px; font-size: 12.5px; color: var(--muted); }
+.twho b { font-weight: 600; color: var(--ink); opacity: 0.8; }
+.tbubble { background: var(--theirs); border-radius: 6px; padding: 8px 12px; font-size: 15.5px; line-height: 1.38; overflow-wrap: anywhere; max-width: 100%; }
+.tmsg.mine .tbubble { background: var(--mine); }
+.ttext { white-space: pre-wrap; }
+.tquote { border-left: 3px solid var(--tp); background: color-mix(in srgb, var(--ink) 5%, transparent); border-radius: 3px; padding: 5px 9px; margin-bottom: 6px; font-size: 13.5px; color: var(--muted); display: grid; gap: 1px; }
+.tquote b { font-weight: 600; color: var(--ink); opacity: 0.75; }
+.tquote span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.tpics { display: flex; flex-wrap: wrap; gap: 6px; }
+.ttext + .tpics, .tquote + .tpics, .ttext + .tfile, .tpics + .tfile, .tfile + .tfile { margin-top: 7px; }
+.tpics img { display: block; max-width: min(100%, 230px); max-height: 230px; width: auto; height: auto; min-width: 64px; min-height: 48px; border-radius: 5px; background: color-mix(in srgb, var(--ink) 8%, transparent); opacity: 0; transition: opacity 0.3s; }
+.tpics img:not([src]) { opacity: 1; }
+.tpics img.in { opacity: 1; }
+.tgone { display: inline-block; padding: 14px 18px; border-radius: 5px; font-size: 13px; color: var(--muted); background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.tfile { display: flex; align-items: center; gap: 9px; padding: 7px 11px 7px 7px; border-radius: 5px; background: var(--surface); box-shadow: 0 0 0 0.5px var(--line); font-size: 14px; max-width: 100%; }
+.tfile .text { flex: none; min-width: 34px; padding: 6px 4px; border-radius: 4px; text-align: center; font: 700 10.5px/1 system-ui, sans-serif; color: #fff; background: #5b5fc7; }
+.tfile b { font-weight: 550; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* what's chosen, and what to do with it */
+.tbar {
+  position: sticky; bottom: 0; z-index: 2; flex: none; display: flex; align-items: center; gap: 9px;
+  padding: 10px 14px calc(env(safe-area-inset-bottom) + 12px) 16px; background: var(--surface); box-shadow: 0 -0.5px 0 var(--line);
+}
+.tcount { flex: 1; min-width: 0; font-size: 14px; line-height: 1.25; color: var(--muted); }
+.tcount.some { color: var(--ink); font-weight: 600; }
+.tbar .btn { flex: none; width: auto; margin: 0; padding: 11px 18px; font-size: 16px; }
+.tbar .btn.accent { background: #5b5fc7; box-shadow: none; }
+.tbar .btn.quiet { background: var(--field); color: var(--tp-ink); }
+@media (prefers-reduced-motion: reduce) { .ttick, .tmsg, .tpics img { transition: none; } }
 /* a piece of text attached to the next message (messages from a Teams chat), beside the images */
 .attached .thumb.words {
   display: grid; grid-template-columns: auto 1fr; align-content: center; gap: 1px 8px; width: 168px; height: 68px; padding: 0 12px;

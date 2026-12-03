@@ -165,10 +165,15 @@ tick, edit or delete waits on the phone, marked "Not sent yet", and is sent when
 The Wallet isn't kept when it has a password, images aren't kept, and the agents need your computer.
 Unlinking the phone clears what it kept.
 
-**Teams chats, for an agent.** Open a chat in the Teams list on the phone and its messages can be chosen:
-all of them, or tap the first one you want and then the last. **Send … to an Agent** attaches them to
-your next message to a running agent (say what to do with them, then send), or starts a new agent with
-them. From an agent's chat, the attach button offers the same, next to images.
+**Teams messages, for an agent.** In an agent's chat on the phone, the **+** button offers **Teams
+Messages**. Your computer opens Teams then (the same read-only Chrome with no window that Fetch uses, so
+nothing is marked as read) and the phone shows your recent chats, newest first, with a search box. Open
+one and its latest messages are there as in Teams, yours too, with their pictures and files. Tap a message
+to tick it; tap another and everything between comes too. **Attach** puts them by the message box so you
+can say what to do with them; **Send** sends them as they are. A chat in the Teams list has **Send Messages
+to an Agent**, which opens that chat the same way with the unread ones ticked, for a running agent or a new
+one. The agent gets the messages as text (who, when, what they replied to) and the pictures attached.
+Files go as their names and links only: reading the file itself would take a second sign-in, to SharePoint.
 
 **How it reaches the agents.** Claude Code writes each conversation to a file as it goes, and that's what the
 phone shows as a chat. What you type on the phone is typed into the session where it already runs, in the
