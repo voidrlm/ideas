@@ -488,6 +488,90 @@ function button(cls, text, onClick) {
   return b;
 }
 
+// ---------------------------------------------------------------- waiting
+
+// A line across the top while something you asked for is on its way.  Only for what takes long enough to
+// wonder about: an answer that comes at once comes without it.  Give it the work, get the work back.
+let busyCount = 0, busyTimer = 0;
+function busy(work) {
+  busyCount++;
+  if (!busyTimer) busyTimer = setTimeout(() => { busyTimer = 0; if (busyCount) $('#busy').classList.add('on'); }, 350);
+  return Promise.resolve(work).finally(() => {
+    if (--busyCount > 0) return;
+    clearTimeout(busyTimer);
+    busyTimer = 0;
+    $('#busy').classList.remove('on');
+  });
+}
+
+// The shape of what's coming, drawn where it will be: tiles for your lists and agents, rows for a list,
+// bubbles for a chat.  No two are the same width, so it reads as things, not as a grid of bars.
+const BONES = [72, 54, 86, 61, 78, 47, 67, 82];
+function bone(cls, width) {
+  const b = el('div', 'bone' + (cls ? ' ' + cls : ''));
+  if (width) b.style.setProperty('--w', width + '%');
+  return b;
+}
+
+function skeleton(kind, n) {
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const w = BONES[i % BONES.length];
+    let s;
+    if (kind === 'lists' || kind === 'agents') {
+      s = el('div', 'mate sk' + (kind === 'lists' ? ' list' : ''));
+      if (kind === 'agents') s.append(bone('eyes'));          // two eyes over the edge, as theirs are
+      s.append(bone(kind === 'lists' ? 'sq' : 'gap'), bone('big', w), bone('', Math.max(34, w - 24)));
+    } else if (kind === 'bubbles') {
+      const mine = i % 3 === 1;
+      s = el('div', 'msg sk' + (mine ? ' user' : ''));
+      s.style.setProperty('--w', (mine ? w - 22 : w) + '%');
+      s.append(bone('', 100));
+      if (!mine) s.append(bone('', 100), bone('', w - 20));
+    } else {
+      s = el('div', 'todo sk');
+      const words = el('div', 'main');
+      words.append(bone('big', w), bone('', Math.max(30, w - 26)));
+      s.append(bone('round'), words);
+      if (kind === 'money') s.append(bone('sum'));
+    }
+    s.style.setProperty('--i', i);
+    s.setAttribute('aria-hidden', 'true');
+    out.push(s);
+  }
+  return out;
+}
+
+// Draw that shape in a box unless what belongs there arrives first, and take it away again when it has
+// arrived or isn't coming.  Whatever draws a box calls landed, so the shape never lands on the real thing.
+const expecting = new WeakMap();
+function expect(box, kind, n, after = 160) {
+  landed(box);
+  expecting.set(box, setTimeout(() => {
+    box.replaceChildren(...skeleton(kind, n));
+    box.setAttribute('aria-busy', 'true');
+  }, after));
+}
+
+function landed(box) {
+  clearTimeout(expecting.get(box));
+  expecting.delete(box);
+  if (!box.hasAttribute('aria-busy')) return;
+  box.removeAttribute('aria-busy');
+  for (const s of box.querySelectorAll(':scope > .sk')) s.remove();
+}
+
+// Nothing could be fetched and nothing is kept: say that it's still being asked for, where it would be.
+function stillAsking(box, glyph, title, more) {
+  landed(box);
+  if (box.children.length) return;
+  const e = el('div', 'empty');
+  e.append(icon(glyph), el('p', ''));
+  e.lastChild.append(el('b', '', title));
+  e.append(el('p', '', more));
+  box.append(e);
+}
+
 // Keep every screen exactly as tall as what's visible, so the keyboard pushes the box you type in up
 // instead of covering it, and the page itself never scrolls away.
 function fitViewport() {
@@ -679,8 +763,10 @@ let agentsData = null;
 
 async function refreshAgents() {
   clearTimeout(agentsTimer);
+  const first = !agentsData && !$('#sessions').children.length;
+  if (first) expect($('#sessions'), 'agents', 4);
   try {
-    agentsData = await api('api/sessions');
+    agentsData = await (first ? busy(api('api/sessions')) : api('api/sessions'));
     $('#offline').hidden = true;
     renderAgents(agentsData);
     noticeChanges(agentsData.sessions);
@@ -688,6 +774,7 @@ async function refreshAgents() {
     if (e instanceof Unlinked) return;
     $('#offline').textContent = e.message;
     $('#offline').hidden = false;
+    if (!agentsData) stillAsking($('#sessions'), 'terminal', 'Your agents aren’t here yet', 'This page keeps asking your computer for them.');
   }
   checkUsage();
   if (inSight('agents')) agentsTimer = setTimeout(refreshAgents, (document.hidden ? 20000 : 3000) * slow);
@@ -1071,6 +1158,7 @@ function changeLook(face, mate, was, look, state) {
 function renderAgents(data) {
   if (crewDrag) { crewDrag.stale = true; return; }         // an agent is in the air: nothing moves under it
   const box = $('#sessions');
+  landed(box);
   const seen = JSON.stringify(data);
   if (seen === agentsSeen && box.children.length) return;      // nothing changed: leave them be
   agentsSeen = seen;
@@ -1166,7 +1254,7 @@ async function takeOver(s) {
                'so it closes there and opens again, same conversation, in a new window. Anything it was doing right now stops.')) return;
   toast('Moving it…');
   try {
-    const j = await api('api/takeover', { id: s.id, cols: phoneCols() });
+    const j = await busy(api('api/takeover', { id: s.id, cols: phoneCols() }));
     if (j.id) openSession({ ...s, id: j.id, state: 'working', ours: true, control: true, chat: true });
     else refreshAgents();
   } catch (e) {
@@ -1209,6 +1297,7 @@ function openSession(s, slip) {
   $('#chat-offline').hidden = true;
   setHeader(s.title, s.state);
   setMode(s.chat === false && s.control ? 'screen' : 'chat');
+  if (chatMode === 'chat' && !s.starting) expect($('#bubbles'), 'bubbles', 5, 220);
   refreshChat(true);
 }
 
@@ -1356,6 +1445,7 @@ async function refreshChat(first) {
     $('#chat-offline').hidden = false;
     $('#typing').hidden = true;
   }
+  if (first) landed($('#bubbles'));
   if (visible('chat') && current) {
     const quick = Date.now() < fastUntil;
     const pace = chatMode === 'screen' ? 1200 : chatState === 'working' ? 1300 : 2500;
@@ -1454,6 +1544,7 @@ function markdown(text) {
 
 function renderMessages() {
   const box = $('#bubbles');
+  landed(box);
   const frag = document.createDocumentFragment();
   let group = null;
   keepBeat();
@@ -1764,7 +1855,7 @@ async function startNew(ev) {
   store('ideas-remote-agent', agent);
   $('#new-start').disabled = true;
   try {
-    const j = await api('api/start', { project, agent, prompt: $('#new-prompt').value, cols: phoneCols(), images: newImages });
+    const j = await busy(api('api/start', { project, agent, prompt: $('#new-prompt').value, cols: phoneCols(), images: newImages }));
     shut($('#new-dialog'));
     const p = agentsData.projects.find((x) => x.id === project);
     if (j.id) openSession({ id: j.id, agent, name: p ? p.name : '', folder: '', state: 'working', ours: true, control: true,

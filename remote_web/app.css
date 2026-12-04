@@ -1212,6 +1212,47 @@ dialog.sheet.tall .grabber { flex: none; margin-bottom: 2px; }
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; transition-duration: 0.01ms !important; }
 }
 
+
+/* ---------- waiting: a line across the top, and the shape of what's coming (busy, skeleton in app.js) */
+#busy { position: fixed; z-index: 90; top: env(safe-area-inset-top, 0px); left: 0; right: 0; height: 3px; overflow: hidden; pointer-events: none; opacity: 0; transition: opacity 0.3s; }
+#busy.on { opacity: 1; }
+#busy::before { content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 38%; border-radius: 3px; background: var(--busy, var(--accent)); translate: -100% 0; }
+#busy.on::before { animation: busy 1.15s cubic-bezier(0.45, 0, 0.3, 1) infinite; }
+@keyframes busy { to { translate: 264% 0; } }
+body:has(#listv:not([hidden])) #busy { --busy: color-mix(in oklab, var(--ink) 55%, transparent); }
+
+.sk { --bone: color-mix(in srgb, var(--muted) 20%, transparent); --glint: color-mix(in srgb, var(--muted) 38%, transparent); pointer-events: none; }
+.bone {
+  display: block; flex: none; width: var(--w, 100%); height: 11px; border-radius: 6px;
+  background: linear-gradient(100deg, var(--bone) 38%, var(--glint) 50%, var(--bone) 62%) 100% 0 / 300% 100%;
+  animation: glint 1.5s calc(var(--i, 0) * 0.11s) ease-in-out infinite;
+}
+@keyframes glint { to { background-position: 0 0; } }
+.bone + .bone { margin-top: 9px; }
+.bone.big { height: 15px; border-radius: 8px; }
+.todo.sk { align-items: center; min-height: 64px; }
+.todo.sk .main { display: block; padding: 13px 22px 13px 0; }
+.bone.round { width: 24px; height: 24px; border-radius: 9px; margin: 0 14px 0 18px; }
+.bone.sum { width: 54px; height: 15px; border-radius: 8px; margin: 0 22px 0 0; }
+.mate.sk { background: var(--field); box-shadow: none; animation: none; }
+.mate.list.sk { min-height: 108px; }
+#sessions .mate.sk { justify-content: flex-end; }
+.bone.sq { width: 26px; height: 26px; border-radius: 9px; margin-bottom: auto; }
+.bone.gap { display: none; }
+.bone.eyes {
+  position: absolute; left: 17px; bottom: 100%; width: 46px; height: 20px; margin: 0 0 -9px; border-radius: 0; animation: none;
+  background: radial-gradient(circle at 10px 10px, var(--glint) 9.5px, transparent 10px), radial-gradient(circle at 34px 10px, var(--glint) 9.5px, transparent 10px);
+}
+.msg.sk { width: var(--w); background: var(--field); padding: 13px 16px; animation: none; }
+.msg.sk.user { background: color-mix(in srgb, var(--accent) 22%, var(--field)); }
+.crew > .empty { grid-column: 1 / -1; }
+.images img.coming { animation: breathe 1.3s ease-in-out infinite; }
+@keyframes breathe { 50% { opacity: 0.4; } }
+@media (prefers-reduced-motion: reduce) {
+  #busy.on::before { animation: none; translate: 0 0; width: 100%; opacity: 0.6; }
+  .bone, .images img.coming { animation: none; }
+}
+
 .f0{color:#3b3b3b}.f1{color:#ef5350}.f2{color:#66bb6a}.f3{color:#e5c07b}.f4{color:#61afef}.f5{color:#c678dd}.f6{color:#56b6c2}.f7{color:#d0d0d0}
 .f8{color:#7f7f7f}.f9{color:#ff6e6e}.f10{color:#8ae68a}.f11{color:#ffe082}.f12{color:#82b1ff}.f13{color:#e1a3ee}.f14{color:#80deea}.f15{color:#ffffff}
 .g0{background:#3b3b3b}.g1{background:#c62828}.g2{background:#2e7d32}.g3{background:#a68a2a}.g4{background:#1e5fa8}.g5{background:#8e44ad}.g6{background:#00838f}.g7{background:#bdbdbd}

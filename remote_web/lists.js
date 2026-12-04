@@ -185,7 +185,7 @@ async function saveForLater(d) {
 async function op(name, args = {}, quiet = false) {
   if (away && WAITS.has(name)) return later(name, args);
   try {
-    const j = await api('api/op', { op: name, ...args });
+    const j = await busy(api('api/op', { op: name, ...args }));
     if (j.undo) toast(j.undo, () => op('undo'));
     else if (j.said && !quiet) toast(j.said);
     if (visible('listv')) await refreshList();
@@ -207,8 +207,10 @@ function openHome() {
 
 async function refreshHome() {
   clearTimeout(homeTimer);
+  const first = !homeData && !$('#drawer').children.length;
+  if (first) expect($('#drawer'), 'lists', 6);
   try {
-    let d = await api('api/app');
+    let d = await (first ? busy(api('api/app')) : api('api/app'));
     if (waiting().length && await sendWaiting()) d = await api('api/app');
     reached();
     $('#home-offline').hidden = true;
@@ -230,6 +232,7 @@ async function refreshHome() {
       banner($('#home-offline'), awayNote(k.at), true);
     } else {
       banner($('#home-offline'), e.message);
+      if (!homeData) stillAsking($('#drawer'), 'lists', 'Your lists aren’t here yet', 'This page keeps asking your computer for them.');
     }
   }
   checkUsage();
@@ -261,6 +264,7 @@ function listWords(l) {
 // and how many are in it, its name, and the next thing.  The last tile is a new list.
 function renderHome(d) {
   const box = $('#drawer');
+  landed(box);
   const frag = document.createDocumentFragment();
   let total = 0;
   d.lists.forEach((l, i) => {
@@ -304,10 +308,12 @@ async function runSearch() {
   $('#results').hidden = !q;
   if (!q) { refreshHome(); return; }
   clearTimeout(homeTimer);
+  const box = $('#results');
+  if (box.querySelector('.group')) landed(box); else expect(box, 'rows', 4, 220);      // what the last words found stays until these have an answer
   try {
-    const d = await api('api/list?q=' + encodeURIComponent(q));
+    const d = await busy(api('api/list?q=' + encodeURIComponent(q)));
     if ($('#search').value.trim() !== q) return;
-    const box = $('#results');
+    landed(box);
     box.replaceChildren();
     const items = d.sections.length ? d.sections[0].items : [];
     if (!items.length) { const e = el('div', 'empty'); e.append(icon('search'), el('p', '', `Nothing matches “${q}”`)); box.append(e); return; }
@@ -315,6 +321,7 @@ async function runSearch() {
     for (const it of items) g.append(todoRow(it, it.amount !== undefined ? 'wallet' : '', it.list));
     box.append(g);
   } catch (e) {
+    if ($('#search').value.trim() === q) landed(box);
     if (!(e instanceof Unlinked)) toast(e.message);
   }
 }
@@ -364,6 +371,8 @@ function openList(id, name, color, folder) {
   $('#add-kind').hidden = true;
   $('#add-text').value = '';
   $('#list-scroll').scrollTop = 0;
+  const row = homeData && homeData.lists.find((l) => l.id === id);
+  if (!(row && row.locked)) expect($('#list-body'), row && row.kind === 'wallet' ? 'money' : 'rows', 6, 120);
   refreshList();
 }
 
@@ -371,7 +380,8 @@ async function refreshList() {
   clearTimeout(listTimer);
   if (!listId) return;
   const id = listId;
-  let busy = false;
+  let working = false;
+  const first = !listData;
   const draw = (d) => {
     currency = d.currency || currency;
     listData = withWaiting(d);
@@ -380,14 +390,14 @@ async function refreshList() {
   };
   try {
     const path = () => `api/list?id=${encodeURIComponent(id)}${showDone ? '&done=1' : ''}`;
-    let d = await api(path());
+    let d = await (first ? busy(api(path())) : api(path()));
     if (waiting().length && await sendWaiting()) d = await api(path());
     if (listId !== id) return;
     reached();
     $('#list-offline').hidden = true;
-    busy = !!(d.fetch && d.fetch.busy);
-    if (d.fetch && d.fetch.note && d.fetch.note !== fetchNote && !busy) { if (fetchNote !== '') toast(d.fetch.note); }
-    if (d.fetch) fetchNote = busy ? '…' : d.fetch.note;
+    working = !!(d.fetch && d.fetch.busy);
+    if (d.fetch && d.fetch.note && d.fetch.note !== fetchNote && !working) { if (fetchNote !== '') toast(d.fetch.note); }
+    if (d.fetch) fetchNote = working ? '…' : d.fetch.note;
     const g = d.git;            // a commit and push that just finished says how it went, once
     if (g && g.note && !g.busy && g.note !== pushNote && pushNote !== '') toast(g.note);
     pushNote = g ? (g.busy ? '…' : g.note || ' ') : ' ';
@@ -408,11 +418,13 @@ async function refreshList() {
     } else if (e instanceof Offline) {
       away = true;
       banner($('#list-offline'), 'Your computer can’t be reached, and this list isn’t kept on this phone.', true);
+      if (!listData) stillAsking($('#list-body'), 'lists', 'This list isn’t here yet', 'It appears as soon as your computer answers.');
     } else {
       banner($('#list-offline'), e.message);
+      if (!listData) stillAsking($('#list-body'), 'lists', 'This list isn’t here yet', 'It appears as soon as your computer answers.');
     }
   }
-  if (visible('listv')) listTimer = setTimeout(refreshList, away ? 20000 : (document.hidden ? 30000 : busy ? 2000 : 4000) * slow);
+  if (visible('listv')) listTimer = setTimeout(refreshList, away ? 20000 : (document.hidden ? 30000 : working ? 2000 : 4000) * slow);
 }
 
 function heading(text, right) {
@@ -518,6 +530,7 @@ function emptyState(glyph, title, more) {
 function renderList(d) {
   if (drag) { drag.stale = true; return; }          // a to-do is in the air: nothing moves under it
   const body = $('#list-body');
+  landed(body);
   const frag = document.createDocumentFragment();
   keepBeat();
   listColours(d.color);
@@ -1380,7 +1393,9 @@ function openItem(it, kind) {
       for (const name of names) {
         const img = el('img');
         img.alt = '';
-        imageUrl(name, true).then((u) => { img.src = u; }).catch(() => {});
+        img.className = 'coming';
+        img.addEventListener('load', () => img.classList.remove('coming'));
+        imageUrl(name, true).then((u) => { img.src = u; }).catch(() => img.classList.remove('coming'));
         img.addEventListener('click', () => viewImage(name, async () => {
           await op('image_remove', { id: it.id, name });
           const now = findItem(it.id);
