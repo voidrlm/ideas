@@ -413,9 +413,11 @@ h1, h2, p { margin: 0; }
 
 /* ------------------------------------------------------------------ agents */
 
-/* Agents: your crew.  Each agent is a tile in a colour of its own with a pair of eyes, and the eyes show
-   what it's doing: open and reading along only while it works (looking up at you when it needs you),
-   shut the rest of the time. */
+/* Agents: your crew.  Each agent is a tile in a colour of its own, and the tile is the agent: its eyes
+   sit on its top edge and look out over it.  They show what it's doing: open and reading along only
+   while it works (up on tiptoe, looking at you, when it needs you), shut and sunk low the rest of the
+   time.  And they know you're there: they blink, they follow your finger, they look up when you come
+   in, and when one of them needs you the others keep glancing its way (see "company" in app.js). */
 .crew { display: grid; grid-template-columns: repeat(auto-fill, minmax(142px, 1fr)); gap: 12px; padding: 6px 16px 16px; }
 .mate {
   --fill: var(--c, var(--accent)); --on: #fff; --on-soft: rgba(255, 255, 255, 0.8);
@@ -446,15 +448,35 @@ h1, h2, p { margin: 0; }
 .mate.crew-ghost.up { box-shadow: 0 26px 44px -16px rgba(0, 0, 0, 0.5); }
 @media (prefers-reduced-motion: reduce) { .mate.crew-ghost { transition: none; } }
 .mate-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.mood { padding-top: 5px; font: 700 13px/1.2 var(--display); color: var(--on-soft); text-align: right; }
-.face { display: flex; gap: 5px; flex: none; height: 31px; align-items: center; }
+.mood { margin-left: auto; padding-top: 5px; font: 700 13px/1.2 var(--display); color: var(--on-soft); text-align: right; }
+/* Everything about an eye is drawn at 24px and the pair is made smaller as one (scale), so every look
+   keeps its proportions.  --ew, --eh, --eg: each agent's own eyes (how wide, how tall, how far apart). */
+.face { display: flex; gap: var(--eg, 5px); flex: none; height: 24px; align-items: center; scale: 0.84; transform-origin: 0 50%; }
 .eye {
-  position: relative; width: 24px; height: 31px; border-radius: 50%; background: var(--eye, #fff); overflow: hidden;
-  box-shadow: inset 0 0 0 1.5px rgba(0, 0, 0, 0.2); transform-origin: 50% 62%;
+  position: relative; width: var(--ew, 24px); height: var(--eh, 24px); border-radius: 50%; background: var(--eye, #fff); overflow: hidden;
+  transform-origin: 50% 62%;
 }
-/* The eye is flat: one colour, the agent's own (--eye, set on the tile) unless the look gives another (c-…),
-   with a plain dark pupil. */
-.eye b { position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: #14151a; transition: width 0.3s, height 0.3s, margin 0.3s; }
+/* The eye is flat, like cut paper: one colour, the agent's own (--eye, set on the tile) unless the look
+   gives another (c-…), and a pupil in the dark of its tile's colour. */
+.eye b {
+  position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%;
+  background: color-mix(in oklab, var(--c, #14151a) 34%, #0c0d12); transition: width 0.3s, height 0.3s, margin 0.3s, translate 0.3s var(--pop);
+}
+/* On its tile: the eyes stand on the top edge, in a rim of the tile's own colour, half over it. */
+body:not(.split) .mate .face {
+  position: absolute; left: 19px; bottom: 100%; z-index: 1; margin-bottom: -9px; transform-origin: 0 100%;
+  transition: translate 0.5s var(--pop);
+}
+body:not(.split) .mate .eye { box-shadow: 0 0 0 5px var(--fill); }
+body:not(.split) .mate.idle .face { translate: 0 7px; }                /* resting: sunk down */
+body:not(.split) .mate.off .face { translate: 0 10px; }
+body:not(.split) .mate.asking .face { translate: 0 -4px; }             /* needs you: up on tiptoe */
+body:not(.split) .mate:active .face { translate: 0 6px; }              /* pressed: it ducks */
+body:not(.split) .crew > .mate.lifted .face, body:not(.split) .mate.crew-ghost .face { translate: 0 -5px; }
+body:not(.split) #sessions.crew { row-gap: 30px; padding-top: 24px; }
+body:not(.split) #sessions .mate { min-height: 116px; }
+body:not(.split) #sessions .mate-title { padding-top: 14px; }
+body:not(.split) #sessions .mate.asking .mate-title { padding-top: 10px; }
 .mate.off { --fill: color-mix(in srgb, var(--muted) 20%, var(--surface)); --on: var(--ink); --on-soft: var(--muted); box-shadow: none; }
 .mate.asking .mood {
   margin: -1px -3px 0 0; padding: 6px 10px; border-radius: 12px; background: var(--amber); color: #2b1c00; white-space: nowrap;
@@ -590,6 +612,12 @@ h1, h2, p { margin: 0; }
 .c-radar { --eye: #17472a; }                                                        /* a dark screen, and a blip */
 .c-radar .eye b { background: #8dffa8; animation: blip 1.2s ease-out infinite; animation-delay: var(--beat, 0s); }
 @keyframes blip { 0% { scale: 0.3; opacity: 1; } 70%, 100% { scale: 1.5; opacity: 0; } }
+/* They blink, each agent in its own time (--blink keeps it across redraws; keepBeat in app.js). */
+.eye { animation: blink 4.8s linear infinite; animation-delay: calc(var(--blink, 0s) - var(--i, 0) * 0.83s); }
+@keyframes blink { 0%, 94%, 100% { scale: 1 1; } 97% { scale: 1.08 0.07; } }
+/* Looking somewhere: at your finger, or at the one that needs you.  --gx, --gy are set on the face. */
+.face.gaze .eye b { translate: var(--gx, 0px) var(--gy, 0px); transition: translate 0.16s ease-out; }
+.face.gaze[class*="m-"] .eye b { animation: none; transform: none; }
 /* A change of look: the eyes squeeze shut on the old one and spring open on the new (changeLook in app.js). */
 .face.swap-out .eye { animation: eye-shut 0.16s ease-in both; }
 .face.swap-in .eye { animation: eye-open 0.55s var(--pop) both; }
@@ -616,9 +644,12 @@ h1, h2, p { margin: 0; }
 @keyframes jolt-go { 30% { transform: translateY(-7px) scale(1.03); } 60% { transform: translateY(1px) scale(0.99); } }
 @keyframes jolt-ask { 15% { transform: rotate(-3.5deg) scale(1.04); } 35% { transform: rotate(3deg) scale(1.04); } 55% { transform: rotate(-2deg); } 75% { transform: rotate(1deg); } }
 @keyframes jolt-done { 30% { transform: scale(1.07); } 60% { transform: scale(0.98); } }
-@media (prefers-reduced-motion: reduce) { .face.swap-out .eye, .face.swap-in .eye, .face.burst::before, .mate[class*="jolt-"] { animation: none; } }
-.e-wide .eye { transform: scale(1.12); } .e-wide { gap: 8px; }
-.tilt { transform: rotate(-9deg); }
+@media (prefers-reduced-motion: reduce) {
+  .face.swap-out .eye, .face.swap-in .eye, .face.burst::before, .mate[class*="jolt-"], .eye { animation: none; }
+  body:not(.split) .mate .face { transition: none; }
+}
+.e-wide .eye { transform: scale(1.12); } .e-wide { gap: calc(var(--eg, 5px) + 3px); }
+.tilt { rotate: -9deg; }
 /* lid-…: the eyelids, in the tile's own colour */
 .lid-low .eye::before { content: ""; transform: translateY(30%); }
 .lid-half .eye::before, .lid-tired .eye::before { content: ""; transform: translateY(48%); }
@@ -627,16 +658,26 @@ h1, h2, p { margin: 0; }
 .lid-set .eye:first-child::before { content: ""; transform: translateY(40%) rotate(16deg); } .lid-set .eye:last-child::before { content: ""; transform: translateY(40%) rotate(-16deg); }
 .lid-angry .eye:first-child::before { content: ""; transform: translateY(46%) rotate(26deg); } .lid-angry .eye:last-child::before { content: ""; transform: translateY(46%) rotate(-26deg); }
 .lid-worried .eye:first-child::before { content: ""; transform: translateY(36%) rotate(-18deg); } .lid-worried .eye:last-child::before { content: ""; transform: translateY(36%) rotate(18deg); }
-/* no eye, only a line: shut (resting), happy (just finished), flat */
-.shut .eye, .happy .eye, .flat .eye { background: none; box-shadow: none; overflow: visible; opacity: 0.92; }
-.shut .eye b, .happy .eye b, .flat .eye b, .shut .eye::before, .happy .eye::before, .flat .eye::before { display: none; }
-.shut .eye { height: 12px; margin-top: 6px; border-bottom: 3.5px solid var(--on); border-radius: 0 0 24px 24px / 0 0 12px 12px; }
-.happy .eye { height: 12px; margin-bottom: 2px; border-top: 3.5px solid var(--on); border-radius: 24px 24px 0 0 / 12px 12px 0 0; }
-.flat .eye { height: 0; width: 22px; border-bottom: 3.5px solid var(--on); border-radius: 2px; }
-.mate.off .eye { border-color: var(--muted); }
+/* the lid is down: the eye is the tile's own colour, with a line on it.  shut (resting), happy (just
+   finished), flat (can only be listed); peek: one of them open, for a moment, when you come in. */
+.shut .eye, .happy .eye, .flat .eye, .peek .eye:last-child { background: var(--fill); animation: none; }
+.shut .eye b, .happy .eye b, .flat .eye b, .peek .eye:last-child b,
+.shut .eye::before, .happy .eye::before, .flat .eye::before, .peek .eye:last-child::before { display: none; }
+.shut .eye::after, .happy .eye::after, .flat .eye::after, .peek .eye:last-child::after {
+  content: ""; left: 2px; right: 2px; top: 5px; height: 9px; background: none; transform: none; opacity: 0.92;
+  border: 0 solid var(--on); border-bottom-width: 3.5px; border-radius: 0 0 50% 50% / 0 0 100% 100%;
+}
+.happy .eye::after { top: 9px; border-width: 3.5px 0 0; border-radius: 50% 50% 0 0 / 100% 100% 0 0; }
+.flat .eye::after { top: 2px; border-radius: 2px; }
+.mate.off .eye::after { border-color: var(--muted); }
+/* looking at you: when you come in (hello), and one eye of a resting one (peek) */
+.hello .eye b, .peek .eye:first-child b { width: 15px; height: 15px; margin: -7.5px 0 0 -7.5px; }
+body:not(.split) .mate .face:is(.hello, .peek) { translate: 0 -3px; }
 /* x-…: something beside the eyes */
 [class*="x-"]::after { position: absolute; left: calc(100% + 5px); top: -5px; color: var(--on); font: 800 15px/1 var(--display); }
 .x-zzz::after { content: "z z"; font-size: 12px; letter-spacing: -1px; transform-origin: 0 100%; animation: doze 2.4s ease-in-out infinite; animation-delay: var(--beat, 0s); }
+body:not(.split) .mate [class*="x-"]::after { color: var(--fill); }
+body:not(.split) .mate .x-spark::after, body:not(.split) .mate .x-sweat::after { background: var(--fill); box-shadow: none; }
 .x-dots::after { content: "…"; top: -9px; animation: pulse 1.2s ease-in-out infinite; animation-delay: var(--beat, 0s); }
 .x-spark::after { content: ""; top: -4px; width: 11px; height: 11px; background: var(--on); clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%); animation: pulse 1.2s ease-in-out infinite; animation-delay: var(--beat, 0s); }
 .x-sweat::after {
@@ -996,6 +1037,9 @@ dialog.sheet.tall .grabber { flex: none; margin-bottom: 2px; }
   body:not(.split) .view.root > .scroll > .search, body:not(.split) .view.root > .scroll > .banner { width: auto; margin: 0 22px 20px; }
   body:not(.split) .crew { grid-template-columns: repeat(auto-fill, minmax(188px, 1fr)); gap: 16px; padding: 6px 22px 22px; }
   body:not(.split) .mate { min-height: 206px; padding: 19px 19px 18px; border-radius: 32px; }
+  body:not(.split) #sessions .mate { min-height: 146px; }
+  body:not(.split) #sessions.crew { row-gap: 34px; }
+  body:not(.split) .mate .face { left: 23px; scale: 0.96; margin-bottom: -10px; }
   body:not(.split) .mate.list { min-height: 150px; padding: 17px 18px 16px; border-radius: 28px; }
   body:not(.split) .mate-title { font-size: 19px; }
   body:not(.split) .mate-name { font-size: 18.5px; margin-top: 16px; }
@@ -1046,7 +1090,7 @@ dialog.sheet.tall .grabber { flex: none; margin-bottom: 2px; }
   body.split :is(.crew > .mate, .mate.crew-ghost) .num { order: 2; padding: 0; font-size: 17px; }
   body.split :is(.crew > .mate, .mate.crew-ghost) .num.small { font-size: 13px; }
   body.split :is(.crew > .mate, .mate.crew-ghost) .sign { width: 23px; height: 23px; margin: 0; }
-  body.split :is(.crew > .mate, .mate.crew-ghost) .face { transform: scale(0.82); transform-origin: 0 50%; margin-right: -9px; }
+  body.split :is(.crew > .mate, .mate.crew-ghost) .face { scale: 0.74; width: 62px; margin-right: -16px; }
   body.split :is(.crew > .mate, .mate.crew-ghost) .mood { display: none; }
   body.split :is(.crew > .mate, .mate.crew-ghost).asking .mood {
     display: block; order: 2; flex: none; width: 11px; height: 11px; padding: 0; border-radius: 50%; font-size: 0; box-shadow: none;

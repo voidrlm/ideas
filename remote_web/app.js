@@ -302,6 +302,7 @@ function show(view, how) {
   if (settle) settle();
   const from = currentView, wasSplit = !!shelfRoot;
   currentView = view;
+  if (view === 'agents') setTimeout(greet, 520);
   const to = $('#' + view);
   if (tabletQ.matches && !isRoot(view) && view !== 'pair') {
     shelfRoot = shelfRoot || (isRoot(from) ? from : stack.find(isRoot) || store(TAB_STORE) || 'home');
@@ -395,6 +396,7 @@ function shut(d) {
 // Things that pulse keep their beat when the screen is redrawn.
 function keepBeat() {
   document.documentElement.style.setProperty('--beat', `-${Date.now() % 2400}ms`);
+  document.documentElement.style.setProperty('--blink', `-${Date.now() % 4800}ms`);
 }
 
 function stopTimers() {
@@ -775,7 +777,7 @@ function liftAgent(mate, s, x, y) {
   if (crewDrag || !mate.isConnected) return;
   const r = mate.getBoundingClientRect(), ghost = mate.cloneNode(true);
   ghost.classList.add('crew-ghost');
-  for (const k of ['--c', '--i', '--eye']) ghost.style.setProperty(k, mate.style.getPropertyValue(k));
+  for (const k of ['--c', '--i', '--eye', '--ew', '--eh', '--eg']) ghost.style.setProperty(k, mate.style.getPropertyValue(k));
   for (const [k, v] of [['left', r.left], ['top', r.top], ['width', r.width], ['height', r.height]]) ghost.style[k] = v + 'px';
   document.body.append(ghost);
   mate.classList.add('lifted');
@@ -850,9 +852,10 @@ function plain(text) {
   return (text || '').replace(/```\w*/g, ' ').replace(/\*\*|`/g, '').replace(/^\s*(#+|>|[-*])\s+/gm, '').replace(/\s+/g, ' ').trim();
 }
 
-// Your agents are a crew: each one a tile in a colour of its own, with a pair of eyes that show what it's
-// doing.  They're open and reading along only while it works (and look up at you when it needs you);
-// the rest of the time they're shut.  The last tile is empty: start another.
+// Your agents are a crew: each one a tile in a colour of its own, and the tile is the agent: its eyes
+// sit on its top edge and show what it's doing.  They're open and reading along only while it works
+// (and look up at you when it needs you); the rest of the time they're shut.  The last tile is empty:
+// start another.
 function eyes(look) {
   const face = el('span', 'face' + (look ? ' ' + look : ''));
   for (let n = 0; n < 2; n++) {
@@ -943,6 +946,9 @@ function lookFor(s, state) {
   return LOOKS[['done', 'asleep', 'new'].includes(s.act) ? s.act : 'rest'];
 }
 
+// One for when you come in, and they look up at you: both eyes, or (a resting one) just one.
+const HELLO = 'hello', PEEK = 'peek';
+
 const CREW = ['#3584e4', '#2ec27e', '#ff7800', '#9141ac', '#e01b24', '#e5a50a', '#0f9aa8', '#d6417e'];
 
 // The colour of each one's eyes: light, and one that stands out on its tile.
@@ -956,6 +962,91 @@ function crewNumber(id) {
 
 function crewColour(id) {
   return CREW[crewNumber(id)];
+}
+
+// No two pairs of eyes quite alike: how wide, how tall and how far apart each agent's are (in the 24px
+// an eye is drawn at), from its id like its colour, but not in step with it.
+const EYE_KINDS = [[24, 24], [22, 26], [26, 23], [23, 25]], EYE_GAPS = [4, 6, 3, 5, 7];
+function eyeKind(id) {
+  let h = 11;
+  for (const ch of String(id)) h = (h * 33 + ch.charCodeAt(0)) >>> 0;
+  const [w, t] = EYE_KINDS[(h >>> 3) % EYE_KINDS.length];
+  return { '--ew': w + 'px', '--eh': t + 'px', '--eg': EYE_GAPS[(h >>> 7) % EYE_GAPS.length] + 'px' };
+}
+
+// ---- company: the eyes know you're there.
+// They look where your finger (or the pointer) is; when you come in they look up at you for a moment,
+// a resting one with one eye; and while one of them needs you, the ones at work keep glancing its way,
+// which is where your own eyes go next.  Each is a class on the face for a moment (gaze, hello, peek:
+// app.css), over the look it has.
+const GAZE = 5;                 // px a pupil goes, of the 24 an eye is drawn at
+let gazeFrame = 0, gazeOff = 0, gazing = false, greeted = 0;
+
+function lookAt(face, x, y, reach) {
+  const r = face.getBoundingClientRect();
+  const dx = x - (r.left + r.width / 2), dy = y - (r.top + r.height / 2), far = Math.hypot(dx, dy) || 1;
+  const pull = reach ? Math.min(1, far / reach) : 1;              // close by: only a little
+  face.style.setProperty('--gx', (dx / far * pull * GAZE).toFixed(1) + 'px');
+  face.style.setProperty('--gy', (dy / far * pull * GAZE).toFixed(1) + 'px');
+  face.classList.add('gaze');
+}
+
+function wireCompany() {
+  const box = $('#sessions');
+  const follow = (ev) => {
+    if (calm.matches || crewDrag || (ev.pointerType !== 'mouse' && ev.type === 'pointermove' && !gazing)) return;
+    gazing = true;
+    clearTimeout(gazeOff);
+    const x = ev.clientX, y = ev.clientY;
+    cancelAnimationFrame(gazeFrame);
+    gazeFrame = requestAnimationFrame(() => { for (const f of box.querySelectorAll('.face')) lookAt(f, x, y, 70); });
+  };
+  const away = () => {
+    clearTimeout(gazeOff);
+    gazeOff = setTimeout(() => {
+      gazing = false;
+      for (const f of box.querySelectorAll('.face.gaze')) f.classList.remove('gaze');
+    }, 650);
+  };
+  box.addEventListener('pointerdown', follow);
+  box.addEventListener('pointermove', follow);
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) box.addEventListener(ev, away);
+  // the one that needs you: the others, at work, glance at it now and then
+  setInterval(() => {
+    if (calm.matches || document.hidden || gazing || crewDrag || !inSight('agents')) return;
+    const askers = [...box.querySelectorAll('.mate.asking')].map((m) => m.getBoundingClientRect());
+    if (!askers.length) return;
+    for (const face of box.querySelectorAll('.mate.working .face:not(.gaze)')) {
+      if (Math.random() < 0.6) continue;
+      const me = face.getBoundingClientRect(), at = (r) => Math.hypot(r.left + r.width / 2 - me.left, r.top - me.top);
+      const to = askers.reduce((a, b) => (at(b) < at(a) ? b : a));
+      setTimeout(() => {
+        if (!face.isConnected || gazing) return;
+        lookAt(face, to.left + Math.min(40, to.width / 2), to.top);
+        setTimeout(() => { if (!gazing) face.classList.remove('gaze'); }, 800 + Math.random() * 500);
+      }, Math.random() * 900);
+    }
+  }, 3600);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(greet, 500); });
+}
+
+// You've come in: they look up at you, one after another, and go back to what they were at.
+function greet() {
+  if (calm.matches || document.hidden || !inSight('agents') || Date.now() - greeted < 12000) return;
+  const faces = [...document.querySelectorAll('#sessions .mate.working .face, #sessions .mate.idle .face')];
+  if (!faces.length) return;
+  greeted = Date.now();
+  faces.forEach((face, n) => setTimeout(() => {
+    const mate = face.closest('.mate'), now = mate && lastLooks[mate.dataset.id];
+    if (!face.isConnected || !now || /swap-|gaze/.test(face.className)) return;
+    const resting = mate.classList.contains('idle');
+    face.className = `face ${resting ? PEEK : HELLO} swap-in`;
+    setTimeout(() => {
+      if (!face.isConnected) return;
+      face.className = `face ${now.look} swap-in${resting ? ' doze' : ''}`;
+      setTimeout(() => face.classList.remove('swap-in', 'doze'), 800);
+    }, resting ? 1250 : 950);
+  }, 150 + n * 85));
 }
 
 // An agent's eyes go from one look to another: they squeeze shut on the old one and spring open on the
@@ -1001,6 +1092,7 @@ function renderAgents(data) {
     mate.style.setProperty('--c', colour);
     mate.style.setProperty('--i', i++);
     mate.style.setProperty('--eye', CREW_EYES[crewNumber(s.id)]);
+    for (const [k, v] of Object.entries(eyeKind(s.id))) mate.style.setProperty(k, v);
     const top = el('span', 'mate-top');
     const look = lookFor(s, state), was = lastLooks[s.id];
     const changed = was && was.look !== look && !calm.matches && inSight('agents');
@@ -1051,10 +1143,11 @@ function renderAgents(data) {
   markOpen();
   const doing = [working ? `${working} working` : '', asking ? `${asking} need${asking === 1 ? 's' : ''} you` : ''].filter(Boolean);
   $('#host').textContent = (doing.length ? doing.join(', ') + ', ' : '') + `on ${data.host}`;
-  if (!agentsDrawn) {            // the first time, they arrive one after another
+  if (!agentsDrawn) {            // the first time, they arrive one after another, and then look up at you
     agentsDrawn = true;
     box.classList.add('stagger');
     setTimeout(() => box.classList.remove('stagger'), 1200);
+    setTimeout(greet, 1300);
   }
   for (const b of document.querySelectorAll('.tab-badge')) {
     b.textContent = asking || '';
@@ -1814,6 +1907,7 @@ function wire() {
     else if (visible('home')) refreshHome();
   });
   wireLists();
+  wireCompany();
 }
 
 function start() {
