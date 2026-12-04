@@ -10,6 +10,7 @@ let homeData = null, homeTimer = null, homeSeen = '';
 let listData = null, listTimer = null, listSeen = '';
 let listId = null, showDone = false;
 let walletTab = 'wallet';       // or 'loans'
+let chatAccount = store('ideas-wa-account') || '';      // the WhatsApp account whose chats are shown ('': all)
 let moneyKind = 'spent';        // or 'income'; what a new Wallet entry is
 let loanSide = 'give';          // or 'get'
 let fetchNote = '';
@@ -439,7 +440,7 @@ async function tick(row, it) {
   op('done', { id: it.id, done });
 }
 
-function todoRow(it, kind, listName) {
+function todoRow(it, kind, listName, accountName) {
   const moneyRow = kind === 'wallet';
   const row = el('div', 'todo' + (it.done ? ' done' : '') + (moneyRow ? ' money' : ''));
   if (knownIds && !listName && !knownIds.has(it.id)) row.classList.add('born');
@@ -464,6 +465,7 @@ function todoRow(it, kind, listName) {
   if (moneyRow && it.day) meta.append(el('span', 'chip', dayText(it.day)));
   if (it.course) meta.append(el('span', 'chip', it.course));
   if (it.unread) meta.append(el('span', 'chip accent', `${it.unread} unread`));
+  if (accountName) meta.append(el('span', 'chip', accountName));
   if (it.due && !it.done) meta.append(el('span', 'chip ' + (overdue(it.due) ? 'bad' : 'warn'), (overdue(it.due) ? 'Overdue, ' : 'Due ') + dayText(it.due)));
   if (it.unsent) meta.append(el('span', 'chip warn', 'Not sent yet'));
   if (it.working) meta.append(el('span', 'chip accent live', `${AGENT_NAMES[it.agent] || 'An agent'} is on it`));
@@ -555,6 +557,19 @@ function renderList(d) {
     body.replaceChildren(lock);
     return;
   }
+
+  // Several WhatsApp accounts: their chats together, or one account's at a time.
+  const accounts = d.kind === 'whatsapp' && !d.search ? d.accounts || [] : [];
+  if (accounts.length > 1) {
+    if (!accounts.some((a) => a.id === chatAccount)) chatAccount = '';
+    const all = accounts.reduce((n, a) => n + a.count, 0);
+    const seg = choice(el('div', 'seg accounts'), [['', all ? `All ${all}` : 'All']].concat(accounts.map((a) => [a.id, a.count ? `${a.name} ${a.count}` : a.name])),
+                       chatAccount, (key) => { chatAccount = key; store('ideas-wa-account', key || null); knownIds = null; renderList(listData); });
+    seg.setAttribute('aria-label', 'Which account’s chats to show');
+    top.append(seg);
+  } else chatAccount = d.kind === 'whatsapp' ? '' : chatAccount;
+  const shownIn = (it) => !(accounts.length > 1 && chatAccount && it.via === 'whatsapp' && it.account !== chatAccount);
+  const accountNames = accounts.length > 1 && !chatAccount ? Object.fromEntries(accounts.map((a) => [a.id, a.name])) : null;
 
   if (d.kind === 'wallet') {
     top.append(choice(el('div', 'seg'), [['wallet', 'Wallet'], ['loans', 'Loans']], walletTab, (key) => {
@@ -649,7 +664,8 @@ function renderList(d) {
   let any = false;
   const ids = new Set();
   const groups = d.groups || [], sortable = !d.kind && !away && !d.search;      // your own list: to-dos can be dragged
-  for (const sec of d.sections) {
+  for (const full of d.sections) {
+    const sec = accounts.length > 1 ? { ...full, items: full.items.filter(shownIn) } : full;
     const place = 'group' in sec;            // somewhere a to-do can be dropped: one of your groups, or none of them
     if (!sec.items.length && !(place && groups.length)) continue;
     any = true;
@@ -670,7 +686,7 @@ function renderList(d) {
     const g = el('div', 'group');
     if (place) g.dataset.group = sec.group;
     for (const it of sec.items) {
-      const row = todoRow(it, d.kind);
+      const row = todoRow(it, d.kind, undefined, accountNames && accountNames[it.account]);
       if (place && sortable) holdToDrag(row, it);
       g.append(row);
       ids.add(it.id);
@@ -682,6 +698,10 @@ function renderList(d) {
   if (!any && !packages.length && !delivered.length && !(d.unsent && d.unsent.length)) {
     frag.append(d.kind === 'wallet' ? emptyState('wallet', 'Nothing in the Wallet yet', 'Type what you spent below, like “Lunch 12.50”.')
       : d.done_count ? emptyState('done', 'All done')
+      : d.kind === 'whatsapp' && d.accounts && !d.accounts.length
+        ? emptyState(KIND_ICON[d.kind] || 'lists', 'Add your WhatsApp first', 'Open the WhatsApp list in Ideas on your computer. If you’re signed in to WhatsApp there it’s one press; if not, you scan a code with this phone.')
+      : accounts.length > 1 && chatAccount
+        ? emptyState(KIND_ICON[d.kind] || 'lists', 'No unread chats here', 'Nothing unread in this account. All shows every account together.')
       : emptyState(KIND_ICON[d.kind] || 'lists', 'Nothing here yet', d.fetch ? 'Press the arrow at the top to read it now.' : 'Add the first one below.'));
   }
   if (d.done_count && !away) {
