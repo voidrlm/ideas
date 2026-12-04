@@ -232,7 +232,7 @@ async function refreshHome() {
     }
   }
   checkUsage();
-  if (visible('home')) homeTimer = setTimeout(refreshHome, away ? 20000 : (document.hidden ? 30000 : 5000) * slow);
+  if (inSight('home')) homeTimer = setTimeout(refreshHome, away ? 20000 : (document.hidden ? 30000 : 5000) * slow);
 }
 
 function chevron() {
@@ -289,6 +289,7 @@ function renderHome(d) {
   box.replaceChildren(frag);
   const today = new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
   $('#home-host').textContent = total ? `${today}, ${total} to do` : `${today}, nothing to do`;
+  markOpen();
   if (!homeDrawn) {              // the first time, they arrive one after another
     homeDrawn = true;
     box.classList.add('stagger');

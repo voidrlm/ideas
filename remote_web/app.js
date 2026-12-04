@@ -285,35 +285,90 @@ async function apiBlob(path) {
 
 // Show a screen.  how: 'push' (it slides in over the last one), 'pop' (the last one slides away),
 // 'tab' (a soft swap), or nothing.
+//
+// A tablet has room for two: what you open (a list, an agent) takes the desk, and the tab it came from
+// stays beside it as a shelf: its tiles in a row across the top when the tablet is upright, in a column
+// down the side when it's on its side (app.css, "tablets").  shelfRoot is that tab while something is open.
+const tabletQ = matchMedia('(min-width: 700px) and (min-height: 521px)');
+let shelfRoot = null;
+let shelfPress = 0;             // when a tile was last pressed (what it opens takes the place of what's open)
 let settle = null;
+
+function isRoot(view) {
+  return view === 'home' || view === 'agents';
+}
+
 function show(view, how) {
   if (settle) settle();
-  const from = currentView;
+  const from = currentView, wasSplit = !!shelfRoot;
   currentView = view;
   const to = $('#' + view);
-  for (const v of VIEWS) if (v !== view && v !== from) $('#' + v).hidden = true;
+  if (tabletQ.matches && !isRoot(view) && view !== 'pair') {
+    shelfRoot = shelfRoot || (isRoot(from) ? from : stack.find(isRoot) || store(TAB_STORE) || 'home');
+  } else shelfRoot = null;
+  const keep = shelfRoot;
+  document.body.classList.toggle('split', !!keep);
+  for (const v of VIEWS) if (v !== view && v !== from && v !== keep) $('#' + v).hidden = true;
   to.hidden = false;
   const bar = $('#tabbar');
   bar.hidden = view === 'pair';
-  bar.classList.toggle('off', view !== 'home' && view !== 'agents');
-  if (view === 'home' || view === 'agents') bar.dataset.on = view;
+  bar.classList.toggle('off', !isRoot(view));
+  if (isRoot(view) || keep) bar.dataset.on = keep || view;
+  if (keep) {                     // the shelf goes on showing what's there now
+    $('#' + keep).hidden = false;
+    setTimeout(() => { if (shelfRoot === 'agents') refreshAgents(); else if (shelfRoot) refreshHome(); }, 0);
+  }
+  setTimeout(markOpen, 0);
+  if (wasSplit !== !!keep) setTimeout(bringOpenIntoSight, 480);
   if (!from || from === view) return;
   const out = $('#' + from);
-  if (!how || calm.matches || from === 'pair') { out.hidden = true; return; }
-  to.classList.add('in-' + how);
-  if (how === 'tab') out.hidden = true; else out.classList.add('out-' + how);
+  if (tabletQ.matches && how && how !== 'tab' && from !== 'pair') how = 'desk';     // it rises onto the desk, the tiles step aside
+  if (!how || calm.matches || from === 'pair') { if (from !== keep) out.hidden = true; return; }
+  if (!(wasSplit && isRoot(view))) to.classList.add('in-' + how);        // (the shelf opening out again is already in sight)
+  if (how === 'tab') out.hidden = true; else if (from !== keep) out.classList.add('out-' + how);
   const timer = setTimeout(() => settle && settle(), 460);
   settle = () => {
     clearTimeout(timer);
     settle = null;
     to.classList.remove('in-' + how);
     out.classList.remove('out-' + how);
-    if (currentView !== from) out.hidden = true;
+    if (currentView !== from && from !== shelfRoot) out.hidden = true;
   };
 }
 
 function visible(view) {
   return currentView === view;
+}
+
+// Showing, or in sight on the shelf beside what's showing.
+function inSight(view) {
+  return currentView === view || shelfRoot === view;
+}
+
+// The tile of what's open on the desk is marked on the shelf.
+function markOpen() {
+  const id = !shelfRoot ? '' : currentView === 'chat' ? (current && current.id) || ''
+    : currentView === 'listv' && typeof listId !== 'undefined' ? listId || '' : '';
+  for (const m of document.querySelectorAll('#drawer .mate, #sessions .mate')) m.classList.toggle('on', !!id && m.dataset.id === id);
+}
+
+function bringOpenIntoSight() {
+  const on = shelfRoot && document.querySelector(`#${shelfRoot} .mate.on`);
+  if (on) on.scrollIntoView({ block: 'nearest', inline: 'center', behavior: calm.matches ? 'auto' : 'smooth' });
+}
+
+// Turned, or resized: what's open keeps its place, and the shelf comes or goes with the room there is.
+function resplit() {
+  if (!currentView || currentView === 'pair' || isRoot(currentView)) return;
+  if (tabletQ.matches === !!shelfRoot) return;
+  if (shelfRoot) $('#' + shelfRoot).hidden = true;
+  shelfRoot = tabletQ.matches ? stack.find(isRoot) || store(TAB_STORE) || 'home' : null;
+  document.body.classList.toggle('split', !!shelfRoot);
+  if (!shelfRoot) return;
+  $('#' + shelfRoot).hidden = false;
+  $('#tabbar').dataset.on = shelfRoot;
+  if (shelfRoot === 'agents') refreshAgents(); else refreshHome();
+  markOpen();
 }
 
 function sleep(ms) {
@@ -352,6 +407,18 @@ function stopTimers() {
 function openTab(tab) {
   tab = tab === 'agents' ? 'agents' : 'home';
   store(TAB_STORE, tab);
+  if (shelfRoot && shelfRoot !== tab) {       // a tablet, with something open: it stays open, the shelf changes
+    const to = $('#' + tab);
+    $('#' + shelfRoot).hidden = true;
+    shelfRoot = tab;
+    stack = stack.map((v) => (isRoot(v) ? tab : v));
+    to.hidden = false;
+    $('#tabbar').dataset.on = tab;
+    if (!calm.matches) { to.classList.add('in-tab'); setTimeout(() => to.classList.remove('in-tab'), 300); }
+    if (tab === 'agents') refreshAgents(); else refreshHome();
+    markOpen();
+    return;
+  }
   stack = [];
   current = null;
   stopTimers();
@@ -361,10 +428,13 @@ function openTab(tab) {
 
 function push(view, how) {
   const from = currentView;
-  if (from && from !== view && from !== 'pair') stack.push(from);
+  // On a tablet's shelf, a tile pressed while something is open takes its place: Back still goes to the tiles.
+  const hop = !!shelfRoot && Date.now() - shelfPress < 1500;
+  if (hop) stack = [shelfRoot];
+  else if (from && from !== view && from !== 'pair') stack.push(from);
   stopTimers();
   show(view, how || 'push');
-  history.pushState({ depth: stack.length }, '', location.pathname);
+  if (!hop) history.pushState({ depth: stack.length }, '', location.pathname);
 }
 
 function back() {
@@ -618,7 +688,7 @@ async function refreshAgents() {
     $('#offline').hidden = false;
   }
   checkUsage();
-  if (visible('agents')) agentsTimer = setTimeout(refreshAgents, (document.hidden ? 20000 : 3000) * slow);
+  if (inSight('agents')) agentsTimer = setTimeout(refreshAgents, (document.hidden ? 20000 : 3000) * slow);
 }
 
 // ---------------------------------------------------------------- groups of agents
@@ -927,7 +997,7 @@ function renderAgents(data) {
     mate.style.setProperty('--eye', CREW_EYES[crewNumber(s.id)]);
     const top = el('span', 'mate-top');
     const look = lookFor(s, state), was = lastLooks[s.id];
-    const changed = was && was.look !== look && !calm.matches && visible('agents');
+    const changed = was && was.look !== look && !calm.matches && inSight('agents');
     const face = eyes(changed ? was.look : look);       // the eyes say what it's doing; only the rest needs words
     if (changed) changeLook(face, mate, was, look, state);
     looks[s.id] = { look, state };
@@ -972,6 +1042,7 @@ function renderAgents(data) {
   }
   box.replaceChildren(frag);
   lastLooks = looks;
+  markOpen();
   const doing = [working ? `${working} working` : '', asking ? `${asking} need${asking === 1 ? 's' : ''} you` : ''].filter(Boolean);
   $('#host').textContent = (doing.length ? doing.join(', ') + ', ' : '') + `on ${data.host}`;
   if (!agentsDrawn) {            // the first time, they arrive one after another
@@ -1652,6 +1723,16 @@ function wire() {
   $('#new-btn').addEventListener('click', openNew);
   $('#menu-btn').addEventListener('click', () => menu([['New Group…', newAgentGroup], ...notifyItem(), ['Refresh', refreshAgents], usageItem(), unlinkItem()]));
   wireAgentDrag();
+  for (const id of ['#drawer', '#sessions']) {
+    const box = $(id);
+    box.addEventListener('click', () => { shelfPress = Date.now(); }, true);
+    box.addEventListener('wheel', (ev) => {         // a mouse's wheel moves the shelf along when it's a row
+      if (!shelfRoot || box.scrollWidth <= box.clientWidth || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
+      box.scrollLeft += ev.deltaY;
+      ev.preventDefault();
+    }, { passive: false });
+  }
+  tabletQ.addEventListener('change', resplit);
   $('#chat-menu').addEventListener('click', chatMenu);
   $('#menu-close').addEventListener('click', () => shut($('#menu')));
   $('#new-cancel').addEventListener('click', () => shut($('#new-dialog')));

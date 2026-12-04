@@ -970,6 +970,131 @@ dialog.sheet.tall .grabber { flex: none; margin-bottom: 2px; }
   .msg { max-width: 76%; } .msg.assistant { max-width: 84%; }
 }
 
+/* ------------------------------------------------------------------ tablets
+   Room for two.  The two tabs are a rail on the left edge.  Open a list or an agent and it takes the desk:
+   a sheet that comes out of the tiles, which step aside into a shelf and stay in reach: a row across the
+   top when the tablet is upright, a column down the side when it's on its side.  (show() in app.js keeps
+   the tab in sight and puts .split on the body while something is open.) */
+@media (min-width: 700px) and (min-height: 521px) {
+  :root { --rail: 88px; --shelf: 182px; --dx: 0px; --dy: 44px; }
+
+  /* the rail: it rides halfway up the edge, and up into the shelf when that's a row at the top */
+  .tabbar {
+    left: calc(env(safe-area-inset-left) + 13px); bottom: auto; top: calc(var(--vvt) + var(--vvh) / 2 - 63px);
+    flex-direction: column; transform: none; transition: top 0.44s var(--glide), opacity 0.25s;
+  }
+  .tabbar.off { transform: none; opacity: 1; pointer-events: auto; }
+  .tab, .tab-glow { width: 62px; height: 58px; }
+  .tabbar[data-on="agents"] .tab-glow { transform: translateY(58px); }
+
+  /* the two tabs' screens, on their own: bigger tiles, the whole width */
+  .view.root { left: calc(env(safe-area-inset-left) + var(--rail)); padding-left: 0; transition: height 0.44s var(--glide), width 0.44s var(--glide); }
+  .view.root > .scroll { padding-bottom: calc(env(safe-area-inset-bottom) + 30px); }
+  .view.root > .scroll > * { max-width: none; }
+  .view.root > .bar { padding-left: 22px; padding-right: 16px; }
+  .view.root .hero { padding-left: 24px; }
+  body:not(.split) .view.root > .scroll > .search, body:not(.split) .view.root > .scroll > .banner { width: auto; margin: 0 22px 20px; }
+  body:not(.split) .crew { grid-template-columns: repeat(auto-fill, minmax(188px, 1fr)); gap: 16px; padding: 6px 22px 22px; }
+  body:not(.split) .mate { min-height: 206px; padding: 19px 19px 18px; border-radius: 32px; }
+  body:not(.split) .mate.list { min-height: 150px; padding: 17px 18px 16px; border-radius: 28px; }
+  body:not(.split) .mate-title { font-size: 19px; }
+  body:not(.split) .mate-name { font-size: 18.5px; margin-top: 16px; }
+  body:not(.split) .mate-where, body:not(.split) .mate-say { font-size: 14px; }
+  body:not(.split) .mate .num { font-size: 29px; }
+  body:not(.split) .mate .num.small { font-size: 19px; }
+  body:not(.split) .mate .sign { width: 31px; height: 31px; }
+  body:not(.split) .mate.list.ghost { min-height: 150px; }
+  body:not(.split) .crew-head { margin-top: 18px; }
+  body:not(.split) .crew-head b { font-size: 22px; }
+
+  /* the desk: what's open.  It's rounded on the side it came out of. */
+  #listv, #chat { overflow: hidden; z-index: 2; box-shadow: 0 0 0 0.5px var(--line), 0 0 44px -10px rgba(0, 0, 0, 0.3); }
+  .view.in-desk { z-index: 3; animation: desk-in 0.42s var(--glide) both; }
+  .view.out-desk { z-index: 2; animation: desk-out 0.2s ease-in both; }
+  .scroll > *, .composer > * { max-width: 760px; }
+  #listv .hero h1 { font-size: 42px; }
+  .chat-scroll { padding-left: 20px; padding-right: 20px; }
+  /* the tile of what's open, on the shelf */
+  body.split .mate.on { box-shadow: 0 0 0 3px var(--bg), 0 0 0 6px var(--fill); }
+  body.split .mate:not(.on) { box-shadow: none; }
+  body.split .crew.sorting .mate.on { box-shadow: none; }
+
+  /* a sheet is a card in the middle of what's in sight (above the keyboard, when that's up) */
+  dialog.sheet {
+    margin: auto; top: var(--vvt); bottom: var(--kb, 0px); max-width: 540px; max-height: calc(var(--vvh) - 56px);
+    padding: 20px 20px 20px; border-radius: 30px; box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.45), 0 0 0 0.5px var(--line);
+  }
+  dialog.sheet[open] { animation: card-in 0.36s var(--pop) both; }
+  dialog.sheet.closing { animation: card-out 0.2s ease-in both; }
+  /* (a tall one is as tall as what's in it, up to the room there is; choosing Teams messages takes all of it) */
+  dialog.sheet.tall { max-width: 640px; height: auto; min-height: 300px; max-height: min(calc(var(--vvh) - 72px), 880px); padding: 14px 0 0; }
+  dialog.sheet.tall .sheet-body { flex: 0 1 auto; }
+  dialog.sheet.tall:has(.sheet-body.teams) { height: min(calc(var(--vvh) - 72px), 880px); }
+  dialog.sheet.tall:has(.sheet-body.teams) .sheet-body { flex: 1 1 0; }
+  dialog.sheet.menu { max-width: 380px; }
+  dialog.sheet .grabber { display: none; }
+  .sheet-body { padding-bottom: 28px; }
+
+  /* upright: the shelf is a row of tiles across the top, the desk is everything under it */
+  @media (orientation: portrait) {
+    body.split .tabbar { top: calc(var(--vvt) + env(safe-area-inset-top) + (var(--shelf) - 126px) / 2); }
+    body.split .view.root { height: calc(env(safe-area-inset-top) + var(--shelf)); }
+    body.split .view.root > .bar, body.split .view.root .hero, body.split .view.root .search,
+    body.split .view.root .banner, body.split .view.root .empty { display: none; }
+    body.split .view.root > .scroll { overflow: hidden; padding: 0; }
+    body.split .crew {
+      display: flex; align-items: stretch; gap: 10px; max-width: none; height: calc(env(safe-area-inset-top) + var(--shelf));
+      padding: calc(env(safe-area-inset-top) + 16px) 18px 26px 6px; overflow-x: auto; overflow-y: hidden;
+      -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; scrollbar-width: none;
+    }
+    body.split .crew::-webkit-scrollbar { display: none; }
+    body.split .crew > .mate { flex: 0 0 152px; min-height: 0; padding: 13px 14px 12px; border-radius: 26px; }
+    body.split .crew > .mate.list { flex-basis: 148px; }
+    body.split .crew > .mate.ghost { flex-basis: 112px; }
+    body.split .mate-title { -webkit-line-clamp: 2; padding-top: 8px; font-size: 15.5px; }
+    body.split .mate-where, body.split .mate-say { -webkit-line-clamp: 1; margin-top: 3px; font-size: 12.5px; }
+    /* a tab under the open tile joins it to the desk */
+    body.split .mate.on::after {
+      content: ""; position: absolute; left: 50%; bottom: -17px; width: 16px; height: 16px; margin-left: -8px;
+      border-radius: 4px; background: var(--fill); transform: rotate(45deg); animation: rise 0.35s var(--pop) both;
+    }
+    /* a group of agents: its name stands on end before its tiles */
+    body.split .crew-head { flex: none; margin: 0 -2px 0 8px; writing-mode: vertical-rl; transform: rotate(180deg); justify-content: center; }
+    body.split .crew-head b { flex: none; max-height: 100%; font-size: 13.5px; color: var(--muted); }
+    body.split .crew-head .num, body.split .crew-head .grp-more { display: none; }
+    body.split .crew-empty { flex: 0 0 112px; display: grid; place-items: center; padding: 10px; font-size: 12.5px; }
+    #listv, #chat {
+      top: calc(var(--vvt) + env(safe-area-inset-top) + var(--shelf)); height: calc(var(--vvh) - env(safe-area-inset-top) - var(--shelf));
+      border-radius: 32px 32px 0 0;
+    }
+    #listv .bar, #chat .bar { padding-top: 10px; }
+  }
+
+  /* on its side: the shelf is a column of tiles beside the rail, the desk is everything to its right */
+  @media (orientation: landscape) {
+    :root { --shelf: clamp(300px, 29vw, 380px); --dx: 44px; --dy: 0px; }
+    body.split .view.root { right: auto; width: var(--shelf); }
+    body.split .view.root > .bar { padding-left: 10px; padding-right: 6px; }
+    body.split .view.root > .bar .fade-title { font-size: 27px; }
+    body.split .view.root .hero { padding-left: 12px; }
+    body.split .view.root > .scroll > .search { margin: 0 12px 12px 8px; }
+    body.split .view.root > .scroll > .search, body.split .view.root > .scroll > .banner { width: auto; }
+    body.split .crew { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 6px 14px 16px 8px; }
+    body.split .crew > .mate { min-height: 140px; padding: 13px 14px 12px; border-radius: 26px; }
+    body.split .crew > .mate.list { min-height: 0; }
+    body.split .mate-title { padding-top: 10px; font-size: 15.5px; }
+    body.split .mate-where, body.split .mate-say { font-size: 12.5px; }
+    body.split .crew-head b { font-size: 17px; }
+    #listv, #chat {
+      left: calc(env(safe-area-inset-left) + var(--rail) + var(--shelf)); padding-left: 0; border-radius: 32px 0 0 32px;
+    }
+  }
+}
+@keyframes desk-in { from { opacity: 0; transform: translate(var(--dx, 0px), var(--dy, 44px)); } }
+@keyframes desk-out { to { opacity: 0; transform: translate(calc(var(--dx, 0px) * 0.6), calc(var(--dy, 44px) * 0.6)); } }
+@keyframes card-in { from { opacity: 0; transform: translateY(26px) scale(0.95); } }
+@keyframes card-out { to { opacity: 0; transform: translateY(16px) scale(0.97); } }
+
 /* A phone on its side: plenty of width, very little height.  The two tabs move to the left edge and the
    titles shrink, so nearly all of the height is the tiles. */
 @media (orientation: landscape) and (max-height: 520px) {

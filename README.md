@@ -165,6 +165,13 @@ tick, edit or delete waits on the phone, marked "Not sent yet", and is sent when
 The Wallet isn't kept when it has a password, images aren't kept, and the agents need your computer.
 Unlinking the phone clears what it kept.
 
+**On a tablet.** There's room for two, so the page uses it. The two tabs are a rail on the left edge.
+Open a list or an agent and it takes most of the screen, while the tiles step aside into a shelf and stay
+in reach: a row across the top when the tablet is upright, a column down the side when it's on its side.
+Press another tile and it takes the place of what's open; press the other tab and the shelf changes while
+what's open stays (a list beside your agents, a chat beside your lists); Back, or the tab you're on, gives
+the tiles the whole screen again. Sheets are cards in the middle instead of rising from the bottom.
+
 **Groups of agents.** On the phone's Agents screen, **New Group…** in the menu makes a group ("Work",
 "Side projects"…). Hold an agent for a moment and it comes loose: drag it over a group and let go, or back
 up among the others to take it out. An agent's own menu has **Move to Group…** too, and a group's menu
