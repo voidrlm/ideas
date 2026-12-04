@@ -466,6 +466,7 @@ function todoRow(it, kind, listName, accountName) {
   if (it.course) meta.append(el('span', 'chip', it.course));
   if (it.unread) meta.append(el('span', 'chip accent', `${it.unread} unread`));
   if (accountName) meta.append(el('span', 'chip', accountName));
+  if (it.reply) meta.append(el('span', 'chip', 'Answered'));
   if (it.due && !it.done) meta.append(el('span', 'chip ' + (overdue(it.due) ? 'bad' : 'warn'), (overdue(it.due) ? 'Overdue, ' : 'Due ') + dayText(it.due)));
   if (it.unsent) meta.append(el('span', 'chip warn', 'Not sent yet'));
   if (it.working) meta.append(el('span', 'chip accent live', `${AGENT_NAMES[it.agent] || 'An agent'} is on it`));
@@ -1267,6 +1268,68 @@ function attachTeams(via) {
   teamsPicker({ via, actions: [['Attach', 'quiet', add], ['Send', 'accent', (note) => { add(note); sendMessage(); }]] });
 }
 
+// What you answered a chat with, as a message of your own under theirs.
+function replyBubble(reply) {
+  const b = el('div', 'm mine');
+  b.append(el('span', 'who', ['You', reply.time ? dayText(reply.time) : ''].filter(Boolean).join(', ')), reply.text);
+  return b;
+}
+
+// A box to answer a Teams or WhatsApp chat in.  It's sent by the chat's reader on your computer, to that chat
+// only, and the chat stays unread.  One reply has one id: asked again while the reader is starting, it's
+// still sent once.
+function replyBox(it, thread) {
+  const app = CHAT_APPS[it.via] || 'Teams';
+  const form = el('form', 'reply'), text = el('textarea'), go = el('button', 'btn accent', 'Send'), note = el('p', 'reply-note');
+  text.rows = 1; text.placeholder = `Reply in ${app}`; text.maxLength = 4000; text.enterKeyHint = 'send';
+  text.setAttribute('aria-label', `Reply in ${app}`);
+  grow(text);
+  go.type = 'submit'; go.disabled = true;
+  note.hidden = true; note.setAttribute('role', 'status');
+  let said = it.reply ? replyBubble(it.reply) : null, busy = false;
+  if (said) thread.append(said);
+  text.addEventListener('input', () => { go.disabled = busy || !text.value.trim(); });
+  const row = el('div', 'reply-row');
+  row.append(text, go);
+  form.append(row, note);
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const words = text.value.trim();
+    if (!words || busy) return;
+    busy = true; go.disabled = true; text.readOnly = true;
+    form.classList.add('sending');
+    note.className = 'reply-note'; note.hidden = false;
+    note.textContent = `Sending in ${app}…`;
+    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
+    try {
+      let j = null;
+      for (let i = 0; i < 90 && form.isConnected; i++) {          // the reader may have to start first
+        j = await api(`api/${it.via}/send`, { item: it.id, text: words, nonce });
+        if (!j.wait) break;
+        if (i === 6) note.textContent = `Opening ${app} on your computer…`;
+        await sleep(800);
+      }
+      if (!j || j.wait) throw new Error(`${app} is taking too long on your computer. Look in ${app} before you send it again.`);
+      const reply = { text: words, time: new Date().toISOString() };
+      it.reply = reply;
+      if (said) said.remove();
+      said = replyBubble(reply);
+      said.classList.add('born');
+      thread.append(said);
+      text.value = ''; text.dispatchEvent(new Event('input'));
+      note.hidden = true;
+      toast(`Sent in ${app}`);
+      listSeen = '';
+    } catch (e) {
+      note.className = 'reply-note bad';
+      note.textContent = e.message || 'It wasn’t sent.';
+    }
+    busy = false; text.readOnly = false; go.disabled = !text.value.trim();
+    form.classList.remove('sending');
+  });
+  return form;
+}
+
 function openItem(it, kind) {
   const d = listData && visible('listv') ? listData : null;
   const wallet = kind === 'wallet';
@@ -1296,6 +1359,7 @@ function openItem(it, kind) {
         thread.append(b);
       }
       body.append(thread);
+      if (it.chat && it.can_reply !== false) body.append(replyBox(it, thread));
       // The chat as it is in Teams or WhatsApp now, yours and the pictures too, to choose what an agent should see.
       if (it.chat) body.append(button('btn accent tsend', 'Send Messages to an Agent', () => teamsPicker({
         via: it.via, chat: { id: it.chat, title: it.title, kind: it.what }, unread: it.unread || it.messages.length,
