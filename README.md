@@ -171,6 +171,10 @@ up among the others to take it out. An agent's own menu has **Move to Group…**
 renames or deletes it (its agents keep running). Your computer keeps the groups, so every linked phone
 shows the same.
 
+**Your own name for an agent.** **Rename…** in an agent's menu on the phone gives it a name of yours in
+place of the one its conversation gave it; an empty name brings that one back. The name is shown on the
+phone only: the session itself isn't touched.
+
 **Groups in a list.** On the phone, a list of your own can be split into groups: **New Group…** in the
 list's menu makes one ("Backend", "Later"…). Hold a to-do for a moment and it comes loose: drag it into a
 group, out of them all, or just up and down to put the list in your order. A to-do's sheet has a **Group**

@@ -658,6 +658,22 @@ function moveAgent(id, group) {
   groupDo({ do: 'move', agent: id, group });
 }
 
+// Your own name for an agent, in place of the one its conversation gave it (nothing typed: that one again).
+async function renameAgent(s) {
+  const name = await askText('Rename Agent', s.title || '', s.named ? 'Leave empty for its own name' : 'Name');
+  if (name === null || name.trim() === (s.title || '') || (!name.trim() && !s.named)) return;
+  try {
+    await api('api/group', { do: 'name', agent: s.id, name: name.trim() });
+  } catch (e) {
+    if (!(e instanceof Unlinked)) toast(e.message);
+    return;
+  }
+  s.named = !!name.trim();
+  s.title = name.trim();
+  if (current && current.id === s.id) { setHeader(s.title, chatState); refreshChat(); }
+  refreshAgents();
+}
+
 // The same without dragging, from an agent's own menu.
 function pickAgentGroup(s) {
   const groups = (agentsData && agentsData.groups) || [];
@@ -1605,6 +1621,7 @@ function chatMenu() {
     }], ['Page Up', () => sendKey('pageup')], ['Page Down', () => sendKey('pagedown')]);
   }
   items.push(...notifyItem());
+  items.push(['Rename…', () => renameAgent(s)]);
   if (agentsData && agentsData.groups && agentsData.groups.length) items.push(['Move to Group…', () => pickAgentGroup(s)]);
   if (s.ours) {
     items.push(['End This Session', async () => {

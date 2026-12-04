@@ -634,6 +634,9 @@ def describe(s):
         out["state"] = "outside"
     if t is not None and out["state"] in ("working", "asking", "idle"):
         out.update(t.doing(out["state"]))       # act, what, long: what its eyes show on the phone
+    named = GROUPS.name_of(s["id"])
+    if named:                                   # you renamed it on the phone
+        out.update(title=named, named=True)
     return out
 
 
@@ -732,8 +735,8 @@ UPLOADS = os.path.join(REMOTE_DIR, "uploads")       # images sent from the phone
 
 class AgentGroups:
     """The groups you sort your agents into on the phone ("Work", "Side projects"…), kept on this
-    computer so every linked phone shows the same: agent-groups.json holds
-    {"groups": [{"id", "name"}], "of": {an agent's id: its group's id}}.
+    computer so every linked phone shows the same, and the names you give agents there: agent-groups.json
+    holds {"groups": [{"id", "name"}], "of": {an agent's id: its group's id}, "names": {an agent's id: name}}.
 
     An agent's id lasts as long as it runs.  One that has been gone for a while is forgotten, so whatever
     is given the same id later doesn't turn up in its group."""
@@ -745,6 +748,8 @@ class AgentGroups:
         self.path = os.path.join(folder or REMOTE_DIR, "agent-groups.json")
         self.lock = threading.Lock()
         self.missing = {}       # agent id -> when it was first not listed
+        self.names = {}         # as last read
+        self.read_at = None     # the file's time when name_of last read it
 
     def _read(self):
         d = _read_json(self.path)
@@ -752,23 +757,40 @@ class AgentGroups:
                   if isinstance(g, dict) and g.get("id")]
         ids = {g["id"] for g in groups}
         of = {str(k): v for k, v in (d.get("of") or {}).items() if v in ids} if isinstance(d.get("of"), dict) else {}
+        self.names = {str(k): str(v)[:80] for k, v in (d.get("names") or {}).items() if v} \
+            if isinstance(d.get("names"), dict) else {}
         return groups, of
 
     def _write(self, groups, of):
-        _write_json(self.path, {"groups": groups, "of": of})
+        _write_json(self.path, {"groups": groups, "of": of, "names": self.names})
+        self.read_at = None
+
+    def name_of(self, agent):
+        """The name you gave this agent on the phone, or ""."""
+        with self.lock:
+            try:
+                at = os.stat(self.path).st_mtime_ns
+            except OSError:
+                return ""
+            if at != self.read_at:
+                self._read()
+                self.read_at = at
+            return self.names.get(agent, "")
 
     def view(self, sessions):
         """(the groups, {agent id: group id}) for the agents listed now; forgets those long gone."""
         with self.lock:
             groups, of = self._read()
             here, now = {s["id"] for s in sessions}, time.time()
+            kept = set(of) | set(self.names)
             for sid in list(self.missing):
-                if sid in here or sid not in of:
+                if sid in here or sid not in kept:
                     del self.missing[sid]
-            gone = [sid for sid in of if sid not in here and now - self.missing.setdefault(sid, now) > self.GONE_FOR]
+            gone = [sid for sid in kept if sid not in here and now - self.missing.setdefault(sid, now) > self.GONE_FOR]
             if gone:
                 for sid in gone:
-                    del of[sid]
+                    of.pop(sid, None)
+                    self.names.pop(sid, None)
                     self.missing.pop(sid, None)
                 with contextlib.suppress(OSError):
                     self._write(groups, of)
@@ -776,7 +798,8 @@ class AgentGroups:
 
     def change(self, body):
         """One change from the phone: {"do": "add", "name"} | {"do": "rename", "group", "name"} |
-        {"do": "delete", "group"} | {"do": "move", "agent", "group" ("" takes it out of its group)}."""
+        {"do": "delete", "group"} | {"do": "move", "agent", "group" ("" takes it out of its group)} |
+        {"do": "name", "agent", "name" ("" gives it back the name it had)}."""
         do, name = body.get("do"), " ".join(str(body.get("name") or "").split())[:60]
         gid = str(body.get("group") or "")
         with self.lock:
@@ -789,6 +812,10 @@ class AgentGroups:
                     raise Problem("That's a lot of groups already")
                 gid = secrets.token_hex(4)
                 groups.append({"id": gid, "name": name})
+            elif do == "name" and body.get("agent"):
+                self.names.pop(str(body["agent"]), None)
+                if name:
+                    self.names[str(body["agent"])] = name
             elif gid and gid not in known:
                 raise Problem("That group isn't there any more")
             elif do == "rename" and gid and name:
@@ -809,9 +836,15 @@ class AgentGroups:
         """An agent got a new id (it was moved into a window the phone can reach): its group goes with it."""
         with self.lock:
             groups, of = self._read()
-            if old in of and new and new != old:
-                of[new] = of.pop(old)
+            if new and new != old and (old in of or old in self.names):
+                if old in of:
+                    of[new] = of.pop(old)
+                if old in self.names:
+                    self.names[new] = self.names.pop(old)
                 self._write(groups, of)
+
+
+GROUPS = AgentGroups()
 PICTURE_SHOWN = 3 << 20     # a Teams picture bigger than this isn't shown on the phone (it's still sent)
 
 
@@ -1324,7 +1357,7 @@ SECURITY_HEADERS = {
 def make_handler(data_file, devs, teams=None, groups=None):
     app = web.App(data_file, start_agent=start_in_folder, agents=launchers)
     teams = teams or TeamsReader()
-    groups = groups or AgentGroups()
+    groups = groups or GROUPS
 
     def ask_teams(what, wait=15):
         """Ask the Teams reader, if Teams is turned on in Ideas."""
