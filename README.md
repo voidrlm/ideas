@@ -72,7 +72,7 @@ cd ideas && ./install.sh
 - **Loans.** A tab in the Wallet for money you owe and money owed to you: pick **To Get** or **To Give** and type “Kashif 250”.
 - **Canvas.** Turn it on in Preferences and your pending Canvas assignments, quizzes and discussions come in as to-dos, soonest due first, each linked to its page in Canvas. Nothing to set up: it uses your Chrome sign-in. [More below](#canvas).
 - **Teams.** Turn it on in Preferences and every Teams chat with unread messages shows up, with what was said, **without being marked as read**, and a **Keep Me Available** switch stops Teams showing you as Away. [More below](#teams).
-- **WhatsApp.** Turn it on in Preferences, point it at a WhatsApp you're already signed in to (WhatsApp 2 or your browser) or link a device of its own, and every WhatsApp chat with unread messages shows up, with what was said, **without being marked as read**. [More below](#whatsapp).
+- **WhatsApp.** Turn it on in Preferences and add your WhatsApp: one press if you're signed in to WhatsApp Web on this computer, one scan with your phone if you're not. Add as many accounts as you have. Every chat with unread messages shows up, with what was said, **without being marked as read**, and you can answer a chat from Ideas or from your phone. [More below](#whatsapp).
 - **iCloud Reminders.** Turn it on in Preferences and the reminders still to do on your iPhone come in, grouped by their iCloud list, with due dates. A reminder you complete on your phone is ticked off here. It uses your Chrome sign-in and only reads. [More below](#icloud-reminders).
 - **Undo** for deletes and completions, and a full set of keyboard shortcuts.
 - **Private.** Everything is kept in one JSON file on your computer. No account, no cloud. Ideas only goes online when you press a button: Fetch All for your Walmart, AliExpress and Amazon orders, the refresh button for OnTrac package status, and Fetch in Canvas, Teams or Reminders. Nothing is fetched on its own, and nothing keeps running once Ideas is closed, except Keep Me Available in the Teams list and Remote Access while you have them on.
@@ -127,7 +127,8 @@ Use Ideas, and talk to your coding agents, from your phone, wherever you are.
 4. The page on your phone is Ideas itself, with two tabs:
    - **Lists**: every list, as on your computer. Add, edit, tick off and delete to-dos; attach photos; Shopping
      with its packages; the Wallet with Spent, Income and Loans (it asks for the Wallet's password if you set
-     one); Canvas, Teams, WhatsApp and Reminders, each with its Fetch button. A to-do in a list linked to a folder can be
+     one); Canvas, Teams, WhatsApp and Reminders, each with its Fetch button. An unread Teams or WhatsApp chat can be
+     answered from its sheet, and with more than one WhatsApp account a switch shows them all or one at a time. A to-do in a list linked to a folder can be
      sent to a coding agent from there. Changes show up in the app on your computer as you make them, and the
      other way round.
    - **Agents**: every Claude Code and Codex session on your computer, by the conversation's own title. Tap one
@@ -195,7 +196,7 @@ its branch, the files), and **Commit and Push** does what the app's own menu doe
 written from the changes, then pushes. The phone says how it went.
 
 **Teams messages, for an agent.** In an agent's chat on the phone, the **+** button offers **Teams
-Messages**. Your computer opens Teams then (the same read-only Chrome with no window that Fetch uses, so
+Messages**. Your computer opens Teams then (the same Chrome with no window that Fetch uses, so
 nothing is marked as read) and the phone shows your recent chats, newest first, with a search box. Open
 one and its latest messages are there as in Teams, yours too, with their pictures and files. Tap a message
 to tick it; tap another and everything between comes too. **Attach** puts them by the message box so you
@@ -349,6 +350,10 @@ notes. Its link button opens the newest message in Teams. It's fetched only when
   using the token Teams keeps for itself, normally without running any of Teams' code. When that token
   needs renewing, Teams is opened with no window just long enough to renew it, told it's in the
   background, and every request it tries that could change something is refused.
+- **Answering.** An unread chat's details have a box under its messages; what you write there and send is
+  posted in that chat (not in channels), once. That one request is the only thing Ideas lets through
+  that changes anything in Teams, and only at the moment you press Send. The chat stays unread. The same
+  box is in the chat's sheet on your phone.
 - If Chrome is signed in to more than one Microsoft account, the first fetch asks which one Teams
   uses (and Canvas, if your school signs in with Microsoft), and remembers it. Change it later with
   **Microsoft Account…** in the list's menu.
@@ -365,49 +370,66 @@ notes. Its link button opens the newest message in Teams. It's fetched only when
 
 ## WhatsApp
 
-WhatsApp is off until you turn it on under **Preferences → Modules**. The WhatsApp list has a small
-**Read WhatsApp from** menu in its heading for where Ideas should read your chats:
+WhatsApp is off until you turn it on under **Preferences → Modules**. The first time you open the
+WhatsApp list it offers the ways to add your WhatsApp; pick one:
 
-- **A browser you already use**: **WhatsApp 2**, or your main Chrome, whichever is signed in to WhatsApp
-  Web. Nothing to set up, and nothing for you to do when you fetch, from the computer or from your phone.
-  If WhatsApp 2 is closed, Ideas reads its session in the background. If it's open, Ideas closes it for a
-  few seconds, reads, and opens it again (two copies at once would get one logged out). Ideas never signs
-  that account out or deletes anything. Your everyday Chrome is the exception: Ideas won't close that, so
-  WhatsApp can only be read from it while it's shut.
-  - *Without closing it at all:* the list's menu has **Read WhatsApp 2 Without Closing It…**. WhatsApp 2
-    is then started with Chrome's debugging port, and Ideas reads its open window in place, with code
-    that only reads. The port is reachable only from this computer, but any program running here as you
-    could use it to read and control WhatsApp 2, so it's off until you turn it on.
-- **Ideas' own device**: pick this and press **Link…**: Ideas shows the code WhatsApp Web would, and you
-  scan it with your phone (WhatsApp → Settings → Linked Devices → Link a Device). That's once; it then
-  fetches any time without touching your other windows, like WhatsApp Web on a second computer. The first
-  fetch after linking takes up to a minute for your chats to come over from the phone.
+- **Use *the WhatsApp you're signed in to***: if WhatsApp Web is signed in somewhere on this computer (a
+  WhatsApp app made from Chrome, such as "WhatsApp 2", or Chrome itself), Ideas finds it and it's one
+  press. Nothing else to set up.
+- **Link with Your Phone**: Ideas shows the code WhatsApp Web would, and you scan it with your phone
+  (WhatsApp → Settings → Linked Devices → Link a Device). That's once. Ideas then has a linked device of
+  its own and reads any time without touching your other windows, like WhatsApp Web on a second
+  computer. The first fetch after linking takes up to a minute for your chats to come over.
+
+**More than one account.** The **Accounts** button in the list's heading adds another the same two ways,
+and renames, links again or removes the ones you have. With several, the heading has a switch: **All**,
+and each account with how many chats are unread in it; in All, every chat says which account it's in.
+The phone has the same switch at the top of its WhatsApp list.
 
 The WhatsApp list shows one entry per chat with messages you haven't read, newest first: who it's with (or
 the group's name), how many are unread, and the unread messages themselves as the entry's notes, a picture
 or a file as a word in its place. Archived chats, channels and status updates are left out. It's fetched
-only when you press **Fetch**.
+only when you press **Fetch**; every account is read, and one that can't be says why without stopping
+the others.
 
+- **An account in a WhatsApp app** (like WhatsApp 2): there's nothing for you to do when you fetch, from
+  the computer or from your phone. If the app is closed, Ideas reads its session in the background. If
+  it's open, Ideas closes it for a few seconds, reads, and opens it again (two copies at once would get
+  one logged out), and doesn't finish until the app is back. Ideas never signs that account out or
+  deletes anything of it.
+  - *Without closing it at all:* the account's menu has **Read It Without Closing It…**. The app is then
+    started with Chrome's debugging port, and Ideas reads its open window in place. The port is reachable
+    only from this computer, but any program running here as you could use it to read and control that
+    window, so it's off until you turn it on.
+- **An account in your everyday Chrome**: Ideas won't close your browser, so that account can only be
+  read while Chrome is shut. To have it at any time, add it with **Link with Your Phone** instead.
 - **Nothing is marked as read.** WhatsApp tells people you've read their messages when a chat is opened in
   a window you're looking at. Ideas runs WhatsApp Web in a Chrome with no window, never opens a chat (the
   messages are read from what WhatsApp Web keeps on this computer), tells the page it's in the background,
   and replaces WhatsApp Web's own functions for "seen", "played", "online" and "typing" with ones that do
-  nothing. Nothing is typed or clicked, and no message is ever sent. One thing no linked device can avoid: a message that
-  arrives while it's reading counts as *delivered* (two grey ticks), as it does when it reaches your phone.
+  nothing. Nothing is typed or clicked. One thing no linked device can avoid: a message that arrives
+  while it's reading counts as *delivered* (two grey ticks), as it does when it reaches your phone.
+- **Answering.** An unread chat's details have a box under its messages; what you write there and send is
+  sent in that chat, and that is the one thing Ideas ever sends on WhatsApp. It's sent once, the chat
+  stays unread, nothing shows you as typing, and Ideas only says "sent" when WhatsApp has taken the
+  message; if it hasn't, it says so and keeps your words. The same box is in the chat's sheet on your
+  phone.
 - Unlike Teams, there are no separate requests to watch and refuse here (everything WhatsApp says goes down
   one encrypted connection), so the points above are the whole of it. If WhatsApp changes its web app so
   that Ideas can't find those functions any more, it still never opens a chat.
-- Ideas' own device (if you use it) lives in a Chrome profile of its own
-  (`~/.local/share/ideas/whatsapp-chrome`), separate from the browsers you use. Under Linked Devices on
-  your phone it shows up as Google Chrome; WhatsApp signs a linked device out by itself when your phone
-  hasn't been online for two weeks, and Ideas then asks you to link again.
+- A device Ideas linked itself lives in a Chrome profile of its own (under `~/.local/share/ideas/`),
+  separate from the browsers you use. Under Linked Devices on your phone it shows up as Google Chrome;
+  WhatsApp signs a linked device out by itself when your phone hasn't been online for two weeks, and
+  Ideas then offers **Link Again…**.
 - A chat you read on your phone leaves the list at the next fetch. Ticking one off here hides it until a new
   message arrives in it.
-- **Unlink Ideas' device…** in the list's menu signs *Ideas' own* device out and deletes its profile. It
-  only appears when you've linked one, and it never touches WhatsApp 2 or your main browser.
-- WhatsApp Web's insides aren't a public interface and change now and then. If a fetch stops working after
-  one of their updates, `~/.local/share/ideas/orders-runtime/bin/python ideas_whatsapp.py --probe` prints
-  what Ideas finds in there, in counts and field names only: no names, no messages.
+- **Remove…** takes an account out of Ideas. For a device Ideas linked itself, that signs the device out
+  and deletes its profile. For an account in an app or browser of yours, Ideas only forgets it: your
+  sign-in there isn't touched.
+- WhatsApp Web's insides aren't a public interface and change now and then. If a fetch or an answer stops
+  working after one of their updates, `~/.local/share/ideas/orders-runtime/bin/python ideas_whatsapp.py
+  --probe` prints what Ideas finds in there, in counts and names of WhatsApp's own code only: no names
+  of people, no messages.
 
 ## iCloud Reminders
 
