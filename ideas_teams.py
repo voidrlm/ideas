@@ -27,6 +27,11 @@ message: {"id", "from", "time", "text", "quote": {"from", "text"} | null, "url"}
 --serve keeps the same read-only Chrome open for a while and answers questions, a line of JSON each, for
 choosing messages on the phone: your recent chats, a chat's latest messages (yours too, with their
 pictures and the names of their files), and the pictures themselves.  See serve().
+
+The documents of the messages you choose are fetched too.  They're kept in SharePoint or OneDrive, which
+wants a session of its own: Microsoft's sign-in hands the browser one (you're signed in already, so there
+is nothing to type), and the one request that finishes that is the only thing ever sent to SharePoint
+that isn't a plain read.
 """
 
 import asyncio
@@ -209,6 +214,42 @@ MEDIA_LIMIT = 12 << 20
 MEDIA_KINDS = ((b"\xff\xd8\xff", "jpg", "image/jpeg"), (b"\x89PNG\r\n", "png", "image/png"),
                (b"GIF8", "gif", "image/gif"), (b"RIFF", "webp", "image/webp"))
 NOT_SHOWN = ("RichText/Media_Call",)        # recordings and voicemail: nothing to read
+DOC_LIMIT = 25 << 20     # a document bigger than this isn't fetched
+DOCS_AT_ONCE = 6         # documents fetched for the messages chosen at one time
+DOC_SIGNIN_WAIT = 40     # seconds for Microsoft's sign-in to hand over a SharePoint session
+SHAREPOINT_SIGNIN = "/_forms/default.aspx"      # where it's handed over
+SHAREPOINT_COOKIES = ("FedAuth", "rtFa")        # the session
+GUID = re.compile(r"^\{?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\}?$")
+
+
+def is_sharepoint(url):
+    """Is this an address in SharePoint or OneDrive for work (where Teams keeps a chat's documents)?"""
+    u = urllib.parse.urlsplit(url if isinstance(url, str) else "")
+    return u.scheme == "https" and bool(u.hostname) and u.hostname.endswith(".sharepoint.com")
+
+
+def document_addresses(f):
+    """Where a document attached to a message can be fetched from, best first; [] if it isn't kept in
+    SharePoint.  The site's own download page is asked by the document's id, then by where it is."""
+    info = f.get("fileInfo") if isinstance(f.get("fileInfo"), dict) else {}
+    site = next((u for u in (info.get("siteUrl"), f.get("baseUrl")) if is_sharepoint(u)), "").rstrip("/")
+    item = next((i.strip("{}") for i in (info.get("itemId"), f.get("itemid"), f.get("id"))
+                 if isinstance(i, str) and GUID.match(i)), "")
+    direct = next((u for u in (info.get("fileUrl"), f.get("objectUrl")) if is_sharepoint(u)), "")
+    out = []
+    if site and item:
+        out.append(f"{site}/_layouts/15/download.aspx?UniqueId={item}")
+    if site and direct:
+        out.append(f"{site}/_layouts/15/download.aspx?SourceUrl={urllib.parse.quote(direct, safe='')}")
+    if direct:
+        out.append(direct)
+    return out
+
+
+def safe_name(name):
+    """A document's name as part of a file's name here."""
+    name = re.sub(r"[^\w.\- ]", "_", name).strip(" .")
+    return name[-90:] or "document"
 
 IMG_TAG = re.compile(r"(?is)<img\b[^>]*>")
 ATTRIBUTE = re.compile(r'([a-zA-Z_:-]+)\s*=\s*"([^"]*)"')
@@ -242,7 +283,7 @@ def _picture_word(tag):
 
 
 def message_files(msg):
-    """The documents attached to a message: [{"name", "type", "url"}]."""
+    """The documents attached to a message: [{"name", "type", "url", "get": where to fetch it from}]."""
     raw = (msg.get("properties") or {}).get("files")
     try:
         files = json.loads(raw) if isinstance(raw, str) else raw
@@ -258,7 +299,7 @@ def message_files(msg):
                     if isinstance(u, str) and u.startswith("https://")), "")
         if name:
             out.append({"name": name[:200], "type": str(f.get("fileType") or f.get("type") or "")[:12].lower(),
-                        "url": url})
+                        "url": url, "get": document_addresses(f)})
     return out
 
 
@@ -388,14 +429,17 @@ def is_teams_host(host):
 def write_allowed(method, url):
     """May this request leave the browser?  The rule that keeps Teams read-only.
 
-    Reads always may.  Anything else only goes to Microsoft's sign-in service or Teams' own token
-    exchange, which hand out tokens and nothing more.
+    Reads always may.  Anything else only goes to Microsoft's sign-in service, Teams' own token
+    exchange, or the page where the sign-in gives SharePoint its session: they hand out tokens and
+    sessions and nothing more.
     """
     if method in READ_ONLY:
         return True
     u = urllib.parse.urlsplit(url)
     if u.hostname in SIGNIN_HOSTS:
         return True
+    if method == "POST" and is_sharepoint(url) and u.path == SHAREPOINT_SIGNIN:
+        return True                     # the sign-in handing SharePoint its session: nothing else is sent there
     return is_teams_host(u.hostname) and u.path.startswith("/api/authsvc/")
 
 
@@ -510,6 +554,7 @@ class Reader:
         self.convs = {}             # the chats that were listed: nothing else is ever asked for
         self.names = {}             # object id -> name
         self.threads = {}           # chat id -> its messages as last read
+        self.signed = {}            # SharePoint site -> did the sign-in hand over a session there
         self.cache = os.path.join(orders.CACHE, "teams-media")
 
     async def start(self):
@@ -596,6 +641,89 @@ class Reader:
             return (data, *kind) if kind and len(data) <= MEDIA_LIMIT else None
         return None
 
+    # -- documents
+
+    async def _has_session(self, url):
+        u = urllib.parse.urlsplit(url)
+        names = {c["name"] for c in await self.ctx.cookies(f"{u.scheme}://{u.netloc}/")}
+        return any(n in names for n in SHAREPOINT_COOKIES)
+
+    async def _sharepoint_signin(self, url):
+        """Have Microsoft's sign-in give the browser a session on the SharePoint site `url` is on (once
+        for each site).  A page is sent to the document's address: SharePoint sends it to the sign-in, which
+        knows you and sends it straight back with the session.  True if there's a session afterwards."""
+        site = urllib.parse.urlsplit(url).netloc
+        if site in self.signed:
+            return self.signed[site]
+        ok, page = False, await self.ctx.new_page()
+        try:
+            # After signing in the page is sent back to the document.  It isn't downloaded by the page
+            # (that would leave a copy in Downloads): it's fetched afterwards, by _document.
+            for target, how in ((self.ctx.browser.new_browser_cdp_session, "Browser.setDownloadBehavior"),
+                                (lambda: self.ctx.new_cdp_session(page), "Page.setDownloadBehavior")):
+                with contextlib.suppress(Exception):
+                    await (await target()).send(how, {"behavior": "deny"})
+            with contextlib.suppress(Exception):
+                await page.goto(url, wait_until="commit", timeout=30000)
+            deadline, stuck = time.time() + DOC_SIGNIN_WAIT, None
+            while time.time() < deadline:
+                if await self._has_session(url):
+                    ok = True
+                    break
+                if (urllib.parse.urlsplit(page.url).hostname or "") in SIGNIN_HOSTS:
+                    if await orders.microsoft_step(page, self.teams.account):
+                        stuck = None
+                    else:
+                        stuck = stuck or time.time()
+                        if time.time() - stuck > SIGNIN_GRACE + 6:      # it's asking for something
+                            break
+                await page.wait_for_timeout(400)
+        except Problem:                 # a password or an account to choose: that's for Chrome, not here
+            pass
+        except Exception:               # noqa: BLE001 — the page went away
+            pass
+        finally:
+            with contextlib.suppress(Exception):
+                await page.close()
+        self.signed[site] = ok
+        return ok
+
+    async def _document_at(self, url):
+        """A document's bytes from one address: bytes | "big" | None (None: not to be had there, or not yet)."""
+        try:
+            # One byte first, to be told how big it is before all of it is asked for.
+            r = await self.ctx.request.get(url, headers={"Range": "bytes=0-0"}, max_redirects=5, timeout=30000)
+            if r.status == 206:
+                total = (r.headers.get("content-range") or "").rpartition("/")[2]
+                if total.isdigit() and int(total) > DOC_LIMIT:
+                    return "big"
+                r = await self.ctx.request.get(url, max_redirects=5, timeout=120000)
+            if r.status != 200 or urllib.parse.urlsplit(r.url).netloc != urllib.parse.urlsplit(url).netloc:
+                return None             # refused, or sent off to sign in
+            kind = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
+            if kind == "text/html" and "attachment" not in (r.headers.get("content-disposition") or "").lower():
+                return None             # a page (to sign in, or saying no), not the document
+            data = await r.body()
+        except Exception:               # noqa: BLE001 — a document that can't be had is left out
+            return None
+        return data if len(data) <= DOC_LIMIT else "big"
+
+    async def _document(self, f):
+        """(bytes, "") for a document attached to a message, or (None, why not in a few words)."""
+        if not f.get("get"):
+            return None, "it isn't kept in SharePoint"
+        signed = None
+        for url in f["get"]:
+            got = await self._document_at(url)
+            if got is None and signed is None:
+                signed = await self._sharepoint_signin(url)
+                got = await self._document_at(url) if signed else None
+            if got == "big":
+                return None, f"it's bigger than {DOC_LIMIT >> 20} MB"
+            if got:
+                return got, ""
+        return None, "SharePoint didn't give it" if signed else "SharePoint wanted a sign-in"
+
     async def _find(self, chat, mid):
         if chat not in self.threads:
             await self.messages(chat)
@@ -622,13 +750,14 @@ class Reader:
         return {"path": f"{stem}.{ext}", "type": ctype}
 
     async def take(self, chat, ids, into):
-        """The messages you chose, their pictures saved in `into` for an agent to open ("saved": the
-        files' names, in order; a picture that couldn't be read is left out)."""
+        """The messages you chose, their pictures and documents saved in `into` for an agent to open
+        ("saved": the pictures' file names, in order; one that couldn't be read is left out.  A document
+        that was fetched has "saved": its file's name; one that wasn't has "why")."""
         if not os.path.isdir(into):
             raise Problem("Nowhere to keep the pictures")
         chosen = [await self._find(chat, i) for i in dict.fromkeys(str(i) for i in ids)]
         chosen.sort(key=lambda m: _num(m["id"]))
-        out = []
+        out, fetched = [], 0
         for m in chosen:
             saved = []
             for p in m["pictures"]:
@@ -637,7 +766,21 @@ class Reader:
                     name = f"teams-{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(3).hex()}.{got[1]}"
                     _write_private(os.path.join(into, name), got[0])
                     saved.append(name)
-            out.append({**{k: v for k, v in m.items() if k != "pictures"}, "saved": saved,
+            files = []
+            for f in m["files"]:
+                doc = {k: v for k, v in f.items() if k != "get"}
+                if fetched < DOCS_AT_ONCE:
+                    data, why = await self._document(f)
+                else:
+                    data, why = None, f"only {DOCS_AT_ONCE} documents are fetched at a time"
+                if data:
+                    fetched += 1
+                    doc["saved"] = f"teams-{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(3).hex()}-{safe_name(f['name'])}"
+                    _write_private(os.path.join(into, doc["saved"]), data)
+                else:
+                    doc["why"] = why
+                files.append(doc)
+            out.append({**{k: v for k, v in m.items() if k != "pictures"}, "files": files, "saved": saved,
                         "missed": len(m["pictures"]) - len(saved)})
         conv = self.convs.get(chat) or {}
         return {"chat": chat, "messages": out}

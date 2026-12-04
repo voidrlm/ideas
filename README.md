@@ -201,7 +201,10 @@ to tick it; tap another and everything between comes too. **Attach** puts them b
 can say what to do with them; **Send** sends them as they are. A chat in the Teams list has **Send Messages
 to an Agent**, which opens that chat the same way with the unread ones ticked, for a running agent or a new
 one. The agent gets the messages as text (who, when, what they replied to) and the pictures attached.
-Files go as their names and links only: reading the file itself would take a second sign-in, to SharePoint.
+Documents go too (up to six at a time, 25 MB each): they're kept in SharePoint or OneDrive, so the first
+time Microsoft's sign-in hands the reader a session there (you're signed in already: nothing to type), then
+each document is saved on your computer beside the pictures and the agent is given its path. One that
+can't be fetched still goes as its name and link, with the reason.
 
 **How it reaches the agents.** Claude Code writes each conversation to a file as it goes, and that's what the
 phone shows as a chat. What you type on the phone is typed into the session where it already runs, in the

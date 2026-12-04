@@ -1242,7 +1242,7 @@ def _local_time(stamp):
 def teams_text(title, messages):
     """The messages you chose (ideas_teams.Reader.take), as an agent reads them: (text, names of the
     pictures that go with it, what it is in a few words)."""
-    lines, pictures, files = [], [], 0
+    lines, pictures, files, kept = [], [], 0, 0
     for m in messages:
         who = (m.get("from") or "Someone") + (" (me)" if m.get("mine") else "")
         quote = m.get("quote") if isinstance(m.get("quote"), dict) else None
@@ -1255,7 +1255,12 @@ def teams_text(title, messages):
         lines.append((f"[{when}] " if when else "") + f"{who}: {said}")
         for f in mine:
             files += 1
-            lines.append(f"    file: {f.get('name')}" + (f" ({f['url']})" if f.get("url") else ""))
+            if f.get("saved"):          # the document itself, fetched from SharePoint
+                kept += 1
+                lines.append(f"    file: {f.get('name')}, saved at {os.path.join(UPLOADS, f['saved'])}")
+            else:
+                lines.append(f"    file: {f.get('name')}" + (f" ({f['url']})" if f.get("url") else "") +
+                             (f" [not fetched: {f['why']}]" if f.get("why") else ""))
         pictures += m.get("saved") or []
     n, sent = len(messages), pictures[:TEAMS_PICTURES]
     count = lambda k, word: f"{k} {word}{'' if k == 1 else 's'}"       # noqa: E731
@@ -1266,11 +1271,19 @@ def teams_text(title, messages):
                             if len(sent) == len(pictures) else
                             f"The first {len(sent)} of the {len(pictures)} pictures in these messages are attached, "
                             "in the order they appear."))
-    if files:
-        text += ("\n\n" if not sent else " ") + ("The file isn't attached: only its name and link."
-                                                 if files == 1 else "The files aren't attached: only their names and links.")
+    if kept:
+        text += ("\n\n" if not sent else " ") + (
+            "The file is saved on this computer at the path given: read it from there." if files == 1 else
+            "The files are saved on this computer at the paths given: read them from there." if kept == files else
+            f"{kept} of the {files} files {'is' if kept == 1 else 'are'} saved on this computer at the "
+            f"path{'' if kept == 1 else 's'} given: read {'it' if kept == 1 else 'them'} from there. "
+            "The rest couldn't be fetched: only their names and links.")
+    elif files:
+        text += ("\n\n" if not sent else " ") + ("The file couldn't be fetched: only its name and link."
+                                                 if files == 1 else "The files couldn't be fetched: only their names and links.")
     sub = ", ".join(x for x in (count(n, "message"), count(len(sent), "picture") if sent else "",
-                                count(files, "file") if files else "") if x)
+                                count(files, "file") + ("" if kept == files else f" ({kept} fetched)") if files else "")
+                    if x)
     return text, sent, sub
 
 
