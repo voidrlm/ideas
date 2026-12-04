@@ -119,6 +119,7 @@ def build_css():
     .convo-bubble { background-color: var(--card-bg-color); border-radius: 4px 14px 14px 14px;
                     padding: 7px 12px; box-shadow: 0 0 0 1px var(--card-shade-color); }
     .convo-bubble.follow { border-radius: 14px; }
+    .convo-bubble.convo-mine { border-radius: 14px 4px 14px 14px; background-color: color-mix(in srgb, var(--accent-bg-color) 22%, var(--card-bg-color)); }
     .convo-quote { border-left: 3px solid var(--accent-color); border-radius: 2px; padding: 1px 0 1px 8px;
                    margin-bottom: 4px; font-size: 0.9em; }
     .convo-day { font-size: 0.82em; font-weight: 700; margin: 6px 0 2px; }
@@ -3284,8 +3285,10 @@ class ItemDialog(Adw.Dialog):
         # An unread Teams or WhatsApp chat: its messages as a conversation, in place of the notes.
         convo = core.chat_messages(item)
         if convo:
-            body.append(self._conversation(convo, item.get("unread") or len(convo),
-                                           "WhatsApp" if core.chat_kind(item) == "whatsapp" else "Teams"))
+            where = "WhatsApp" if core.chat_kind(item) == "whatsapp" else "Teams"
+            body.append(self._conversation(convo, item.get("unread") or len(convo), where))
+            if item.get("teams_kind") != "channel":         # a channel's posts are answered in their thread, in Teams
+                body.append(self._reply_box(item, where))
 
         # Notes, with the images under them (to-dos only).
         gn = Adw.PreferencesGroup(title="Notes", visible=not self.is_expense and not convo)
@@ -3389,6 +3392,79 @@ class ItemDialog(Adw.Dialog):
                                       propagate_natural_height=True, max_content_height=440)
         group.add(scroller)
         return group
+
+    # -- answering a Teams or WhatsApp chat
+
+    def _reply_box(self, item, where):
+        """Under a chat's messages: what you last answered from Ideas, and a box to answer in.  Sending
+        doesn't mark the chat as read."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.reply_busy = False
+        self.reply_said = Gtk.Label(xalign=1, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True,
+                                    halign=Gtk.Align.END, css_classes=["convo-bubble", "convo-mine"], visible=False)
+        self.reply_when = Gtk.Label(xalign=1, css_classes=["dim-label", "convo-time"], visible=False)
+        self._show_reply(item.get("chat_reply"))
+        row = Gtk.Box(spacing=6)
+        self.reply_entry = Gtk.Entry(placeholder_text=f"Reply in {where}", hexpand=True, max_length=4000)
+        self.reply_entry.update_property([Gtk.AccessibleProperty.LABEL], [f"Reply in {where}"])
+        self.reply_spin = Adw.Spinner(visible=False, valign=Gtk.Align.CENTER)
+        self.reply_btn = Gtk.Button(label="Send", css_classes=["suggested-action"],
+                                    tooltip_text=f"Send it in {where}. The chat stays unread")
+        self.reply_note = Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"], visible=False)
+        self.reply_entry.connect("activate", lambda *_: self._send_reply(where))
+        self.reply_btn.connect("clicked", lambda *_: self._send_reply(where))
+        for w in (self.reply_entry, self.reply_spin, self.reply_btn):
+            row.append(w)
+        for w in (self.reply_said, self.reply_when, row, self.reply_note):
+            box.append(w)
+        return box
+
+    def _show_reply(self, reply):
+        text = (reply or {}).get("text") or ""
+        self.reply_said.set_label(text)
+        self.reply_said.set_visible(bool(text))
+        when = (reply or {}).get("time") or ""
+        self.reply_when.set_label(f"You answered {time_label(when) or ''}".strip() if text else "")
+        self.reply_when.set_visible(bool(text))
+
+    def _send_reply(self, where):
+        text = self.reply_entry.get_text().strip()
+        item = self.win.store.get_item(self.item_id)
+        kind = core.chat_kind(item) if item else None
+        if not text or self.reply_busy or not kind:
+            return
+        chat, item_id, win = item[f"{kind}_chat"], self.item_id, self.win
+        self.reply_busy = True
+        for w in (self.reply_entry, self.reply_btn):
+            w.set_sensitive(False)
+        self.reply_spin.set_visible(True)
+        self.reply_note.remove_css_class("error")
+        self.reply_note.set_label("Sending…")
+        self.reply_note.set_visible(True)
+        if kind == "whatsapp":
+            work = lambda: whatsapp.run_send(chat, text)                     # noqa: E731
+        else:
+            account = win.store.settings.get("teams_account")
+            work = lambda: teams.run_send(chat, text, account)               # noqa: E731
+
+        def done(res):
+            ok = isinstance(res, dict) and res.get("ok") and res.get("sent")
+            if ok:
+                win.store.set_chat_reply(item_id, text)       # kept even if this was closed meanwhile
+                win.toast(f"Sent in {where}")
+            self.reply_busy = False
+            with contextlib.suppress(Exception):
+                for w in (self.reply_entry, self.reply_btn):
+                    w.set_sensitive(True)
+                self.reply_spin.set_visible(False)
+                if ok:
+                    self.reply_entry.set_text("")
+                    self.reply_note.set_visible(False)
+                    self._show_reply((win.store.get_item(item_id) or {}).get("chat_reply"))
+                else:
+                    self.reply_note.add_css_class("error")
+                    self.reply_note.set_label(str(res.get("error") if isinstance(res, dict) else res) or "It wasn't sent")
+        in_background(work, done)
 
     # -- images
 
