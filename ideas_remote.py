@@ -1137,7 +1137,7 @@ def whatsapp_reader_command(account=None):
     """How the WhatsApp reader is started (ideas_whatsapp --serve), the same way."""
     import ideas_orders as orders
     if not orders.runtime_ready():
-        raise Problem("Link WhatsApp in Ideas on your computer first (open the WhatsApp list and press Link).")
+        raise Problem("Open the WhatsApp list in Ideas on your computer and press Fetch once, then try again.")
     args = [orders.runtime_python(), "-I", os.path.join(HERE, "ideas_whatsapp.py"), "--serve"]
     if shutil.which("systemd-run"):
         args = ["systemd-run", "--user", "--quiet", "--wait", "--pipe", "--collect",

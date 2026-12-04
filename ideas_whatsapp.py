@@ -57,9 +57,22 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # run with -I: f
 import ideas_orders as orders  # noqa: E402
 from ideas_orders import Problem  # noqa: E402
 
-PROFILE = os.path.join(os.path.dirname(orders.RUNTIME), "whatsapp-chrome")
+# Ideas reads an existing WhatsApp Web that's already signed in, in a Chrome profile of its own (its own
+# linked device, set up once with --link) or in a browser you already use — WhatsApp 2, or your main
+# Chrome.  A browser you already use is read only while its own window is closed: WhatsApp lets one copy
+# of a device run at a time, so two at once would log one out.  Which profile is read is a setting
+# (whatsapp_profile, a user-data-dir); with none set, its own linked device if there is one, else the
+# first signed-in browser found.
+SELF_PROFILE = os.path.join(os.path.dirname(orders.RUNTIME), "whatsapp-chrome")
 URL = "https://web.whatsapp.com/"
 HOST = "web.whatsapp.com"
+HOME = os.path.expanduser("~")
+# Browsers that may already be signed in to WhatsApp Web: (key, name, user-data-dir).  "Default" profile.
+BROWSERS = (
+    ("whatsapp-2", "WhatsApp 2", os.path.join(HOME, ".local", "share", "whatsapp-2", "chrome")),
+    ("chrome", "Google Chrome", os.path.join(HOME, ".config", "google-chrome")),
+    ("chromium", "Chromium", os.path.join(HOME, ".config", "chromium")),
+)
 
 READY_WAIT = 75          # seconds for WhatsApp Web to connect
 SETTLE = 12              # at most this long after connecting for what came while it was closed
@@ -83,8 +96,22 @@ NOT_LINKED = "WhatsApp isn't linked yet. Open the WhatsApp list in Ideas on your
 class NotLinked(Problem):
     """WhatsApp Web shows its code to scan: this profile isn't one of your linked devices (any more)."""
 
-    def __init__(self):
-        super().__init__(NOT_LINKED)
+    def __init__(self, msg=NOT_LINKED):
+        super().__init__(msg)
+
+
+class NotSignedIn(Problem):
+    """The browser Ideas was told to read isn't signed in to WhatsApp Web (or was signed out)."""
+
+    def __init__(self, name="WhatsApp"):
+        super().__init__(f"{name} isn't signed in to WhatsApp Web. Open {name}, sign in, then try again.")
+
+
+class Busy(Problem):
+    """That browser's own window is open, so WhatsApp won't let Ideas read it at the same time."""
+
+    def __init__(self, name="WhatsApp"):
+        super().__init__(f"{name} is open right now. Close its window, then fetch again.")
 
 
 # What WhatsApp Web's own code is kept from doing, by module and function (see the top of this file).
@@ -559,13 +586,14 @@ class WhatsApp:
             return {}
 
     async def ready(self, wait=READY_WAIT):
-        """Wait until WhatsApp is connected and has what arrived while it was closed.  NotLinked when it
-        asks for its code to be scanned."""
+        """Wait until WhatsApp is connected and has what arrived while it was closed.  If it asks for its
+        code to be scanned, the session is gone: NotSignedIn for a browser you use, else NotLinked."""
         deadline, since, st = time.time() + wait, None, {}
         while time.time() < deadline:
             st = await self.state()
             if st.get("qr") or st.get("state") in UNPAIRED:
-                raise NotLinked()
+                _, external, name = active()
+                raise NotSignedIn(name) if external else NotLinked()
             if st.get("state") == "CONNECTED":
                 since = since or time.time()
                 on = time.time() - since
@@ -739,18 +767,93 @@ def _write_private(path, data):
         f.write(data)
 
 
+# --------------------------------------------------------------------------- which WhatsApp to read
+
+def _data_file():
+    return os.environ.get("IDEAS_DATA") or os.path.join(
+        os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share"), "ideas", "data.json")
+
+
+def _settings():
+    try:
+        with open(_data_file(), encoding="utf-8") as f:
+            return json.load(f).get("settings", {}) or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def signed_in(profile):
+    """Does this Chrome user-data-dir hold a WhatsApp Web session?  (It keeps one in IndexedDB.)"""
+    return os.path.isdir(os.path.join(profile, "Default", "IndexedDB",
+                                      "https_web.whatsapp.com_0.indexeddb.leveldb"))
+
+
+def sources():
+    """The browsers Ideas could read right now, signed-in ones first: its own linked device, then any
+    everyday browser that's signed in to WhatsApp Web."""
+    out = []
+    if signed_in(SELF_PROFILE) or os.path.isdir(os.path.join(SELF_PROFILE, "Default", "Local Storage")):
+        out.append({"key": "self", "name": "Ideas (its own device)", "profile": SELF_PROFILE,
+                    "self": True, "signed_in": signed_in(SELF_PROFILE)})
+    for key, name, profile in BROWSERS:
+        if os.path.isdir(os.path.join(profile, "Default")):
+            out.append({"key": key, "name": name, "profile": profile, "self": False,
+                        "signed_in": signed_in(profile)})
+    return out
+
+
+def source_of(profile):
+    for key, name, p in BROWSERS:
+        if os.path.abspath(p) == os.path.abspath(profile):
+            return key, name
+    return "self", "WhatsApp"
+
+
+def active():
+    """(profile, external, name) for the WhatsApp to read.  external: a browser you also use yourself, so
+    it's read only while its window is closed and is never signed out or deleted by Ideas."""
+    chosen = _settings().get("whatsapp_profile")
+    if chosen and os.path.abspath(chosen) != os.path.abspath(SELF_PROFILE):
+        return chosen, True, source_of(chosen)[1]
+    return SELF_PROFILE, False, "WhatsApp"
+
+
+def in_use(profile):
+    """Is a Chrome already open on this profile?  Its SingletonLock points at "<host>-<pid>"."""
+    try:
+        target = os.readlink(os.path.join(profile, "SingletonLock"))
+    except OSError:
+        return False
+    pid = target.rsplit("-", 1)[-1]
+    if not pid.isdigit():
+        return False
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 # --------------------------------------------------------------------------- the Chrome it runs in
 
 def has_profile():
-    """Has this computer ever been linked?  (Whether it still is, only WhatsApp can say.)"""
-    return os.path.isdir(os.path.join(PROFILE, "Default", "Local Storage"))
+    """Is there a WhatsApp to read: a signed-in browser chosen, or its own device ever linked?"""
+    profile, external, _ = active()
+    if external:
+        return signed_in(profile)
+    return os.path.isdir(os.path.join(profile, "Default", "Local Storage"))
 
 
 @contextlib.contextmanager
 def profile_lock(timeout=240):
-    """One Chrome at a time in PROFILE: fetching, the phone's reader and linking share it."""
-    os.makedirs(os.path.dirname(PROFILE), exist_ok=True)
-    with open(PROFILE + ".lock", "w") as f:
+    """One Ideas-Chrome at a time per profile.  The lock file sits beside Ideas' own data (never inside a
+    browser you use), keyed by the profile path, so fetching and the phone's reader take turns."""
+    os.makedirs(orders.CACHE, exist_ok=True)
+    profile, _, _ = active()
+    key = hashlib.sha256(os.path.abspath(profile).encode()).hexdigest()[:16]
+    with open(os.path.join(orders.CACHE, f"whatsapp-{key}.lock"), "w") as f:
         deadline = time.time() + timeout
         while True:
             try:
@@ -768,14 +871,22 @@ def profile_lock(timeout=240):
 
 @contextlib.asynccontextmanager
 async def chrome(must_exist=True):
-    """Chrome with no window in PROFILE, as a Playwright context.  It's closed the way Chrome closes, so
-    what WhatsApp wrote down (its keys move on with every message) is kept."""
+    """Chrome with no window on the chosen profile, as a Playwright context.  It's closed the way Chrome
+    closes, so what WhatsApp wrote down (its keys move on with every message) is kept.  A browser you use
+    yourself is only opened while its own window is closed."""
     from playwright.async_api import async_playwright
-    if must_exist and not has_profile():
-        raise NotLinked()
-    os.makedirs(PROFILE, mode=0o700, exist_ok=True)
-    os.chmod(PROFILE, 0o700)
-    proc, port = orders.start_chrome(orders.chrome_binary(""), show=False, profile=PROFILE)
+    profile, external, name = active()
+    if external:
+        if not signed_in(profile):
+            raise NotSignedIn(name)
+        if in_use(profile):
+            raise Busy(name)
+    else:
+        if must_exist and not has_profile():
+            raise NotLinked()
+        os.makedirs(profile, mode=0o700, exist_ok=True)
+        os.chmod(profile, 0o700)
+    proc, port = orders.start_chrome(orders.chrome_binary(""), show=False, profile=profile)
     try:
         async with async_playwright() as p:
             browser = await p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
@@ -888,9 +999,12 @@ async def serve():
 
 
 async def unlink():
-    """--unlink: sign this linked device out (so it leaves Linked Devices on your phone) and forget it."""
+    """--unlink: stop reading WhatsApp.  For Ideas' own linked device, sign it out (so it leaves Linked
+    Devices on your phone) and forget its profile.  A browser you use yourself is left completely alone:
+    it's your account, so Ideas never signs it out or deletes it — it just stops reading it."""
+    profile, external, _ = active()
     out = False
-    if has_profile():
+    if not external and os.path.isdir(os.path.join(profile, "Default", "Local Storage")):
         with profile_lock(timeout=30):
             with contextlib.suppress(Exception):
                 async with chrome() as ctx:
@@ -900,12 +1014,12 @@ async def unlink():
                     out = bool(await w.ask("() => window.__ideas.logout()"))
                     await asyncio.sleep(3)
             for _ in range(8):              # Chrome writes a last thing or two after it has gone
-                shutil.rmtree(PROFILE, ignore_errors=True)
+                shutil.rmtree(profile, ignore_errors=True)
                 await asyncio.sleep(0.5)
-                if not os.path.exists(PROFILE):
+                if not os.path.exists(profile):
                     break
     shutil.rmtree(os.path.join(orders.CACHE, "whatsapp-media"), ignore_errors=True)
-    return {"ok": True, "signed_out": out}
+    return {"ok": True, "signed_out": out, "external": external}
 
 
 async def probe():
@@ -925,8 +1039,13 @@ def _args(*more):
 
 def run(timeout=240):
     """Fetch in the runtime's Python (ideas_orders.ensure_runtime) and return the result.
-    {"ok": false, "error", "link": true} means: it has to be linked first (start_link)."""
-    if not has_profile():
+    {"ok": false, "error", "link": true} means Ideas' own device has to be linked first (start_link);
+    {"ok": false, "signin": true} means the browser Ideas was told to read isn't signed in."""
+    profile, external, name = active()
+    if external:
+        if not signed_in(profile):
+            return {"ok": False, "error": str(NotSignedIn(name)), "signin": True}
+    elif not has_profile():
         return {"ok": False, "error": NOT_LINKED, "link": True}
     return orders.run_child(_args(), timeout, "Reading WhatsApp failed")
 
@@ -955,6 +1074,8 @@ def main():
         out = asyncio.run(unlink() if mode == "--unlink" else probe() if mode == "--probe" else fetch_all())
     except NotLinked as e:
         out = {"ready": False, "linked": False, "ok": False, "error": str(e), "link": True}
+    except NotSignedIn as e:
+        out = {"ready": False, "linked": False, "ok": False, "error": str(e), "signin": True}
     except Problem as e:
         out = {"ready": False, "linked": False, "ok": False, "error": str(e)}
     except Exception as e:          # noqa: BLE001 — always one line of JSON for whoever asked
