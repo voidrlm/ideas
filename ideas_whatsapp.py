@@ -1315,17 +1315,29 @@ def close_app(profile, wait=20):
     return None
 
 
-def reopen_app(argv):
-    """Open the app again as it was.  With LIVE_FLAG only if you've turned that on (then its open window
-    is read in place from now on, and doesn't have to be closed again)."""
+def reopen_app(profile, argv, wait=15):
+    """Open the app again as it was, and don't return until it's there (it holds its profile), so that
+    whoever reads next finds an app to close and reopen, not a profile that looks free while the app is
+    still starting.  With LIVE_FLAG only if you've turned that on (then its open window is read in place
+    from now on, and doesn't have to be closed again).  True if it's open."""
     argv = [a for a in argv if not a.startswith(LIVE_FLAG)]
     if live_allowed():
         argv = [argv[0], f"{LIVE_FLAG}=0", *argv[1:]]
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    started = False
     if shutil.which("systemd-run"):         # in a unit of its own: it has to outlive this reader
-        argv = ["systemd-run", "--user", "--quiet", "--collect", "--", *argv]
-    with contextlib.suppress(OSError):
-        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            started = subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "--", *argv],
+                                     timeout=10, **quiet).returncode == 0
+    if not started:
+        with contextlib.suppress(OSError):
+            subprocess.Popen(argv, start_new_session=True, **quiet)
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        if is_app(profile, browser_on(profile)[1]):
+            return True
+        time.sleep(0.25)
+    return False
 
 
 # --------------------------------------------------------------------------- the Chrome it runs in
@@ -1399,7 +1411,7 @@ async def chrome(acct, must_exist=True, told=None):
                 if not in_use(profile):
                     break
                 time.sleep(0.25)
-            reopen_app(reopen)
+            reopen_app(profile, reopen)
 
 
 async def _open_live(acct):
@@ -1436,9 +1448,17 @@ async def whatsapp(acct, lock_wait=240):
         live.close()
 
 
+def end_on_term():
+    """If this is told to stop (Ideas is quitting, the service is stopping), leave the way a finished
+    read does: Chrome is closed properly, and an app that was closed for it is opened again."""
+    with contextlib.suppress(Exception):
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
+
+
 async def fetch_all():
     """Every account's unread chats.  One that can't be read doesn't stop the others; "read" says how
     each went."""
+    end_on_term()
     accts = accounts()
     if not accts:
         return {"ok": False, "error": NO_ACCOUNT, "setup": True}
@@ -1528,6 +1548,7 @@ async def link(acct, wait=LINK_WAIT):
 async def serve():
     """--serve: answer questions until nothing has been asked for IDLE seconds, or stdin closes.
     The questions and answers are ideas_teams.serve's, with "send" as well."""
+    end_on_term()
     lines = await _stdin_lines()
     if not accounts():
         say({"ready": False, "error": NO_ACCOUNT})
@@ -1561,6 +1582,7 @@ async def send_once():
         q = json.loads(sys.stdin.read() or "{}")
     except ValueError:
         q = {}
+    end_on_term()
     aid, chat = split_id(q.get("chat"))
     text = reply_text(q.get("text"))
     acct = account(aid) if aid else first_account()
@@ -1601,6 +1623,7 @@ def forget_profile(profile):
 
 
 async def probe(aid=""):
+    end_on_term()
     async with whatsapp(account(aid) if aid else first_account(), lock_wait=30) as w:
         await w.start()
         await w.ready()
@@ -1653,6 +1676,8 @@ def main():
             return
         out = asyncio.run(unlink(aid) if mode == "--unlink" else probe(aid) if mode == "--probe"
                           else send_once() if mode == "--send" else fetch_all())
+    except asyncio.CancelledError:
+        return                      # told to stop: everything was closed on the way out
     except NotLinked as e:
         out = {"ready": False, "linked": False, "ok": False, "error": str(e), "link": True}
     except NotSignedIn as e:
