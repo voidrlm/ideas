@@ -168,6 +168,7 @@ class App:
             d.update(fetched=True, unread=it.get("unread") or 0, when=core.chat_time(it) or "", via=chat,
                      what=it.get(f"{chat}_kind") or "", chat=it.get(f"{chat}_chat") or "",
                      account=it.get("whatsapp_account") or ("main" if chat == "whatsapp" else ""),
+                     reply=it.get("chat_reply") or None, can_reply=it.get("teams_kind") != "channel",
                      messages=[{"from": m.get("from") or "", "time": m.get("time") or "", "text": m.get("text") or "",
                                 "quote": m.get("quote") or ""} for m in core.chat_messages(it)[-40:]])
         return d
@@ -660,6 +661,24 @@ class App:
             n = len(res.get("reminders") or [])
             return (f"{plural(len(out['added']), 'new reminder')} from iCloud" if out["added"] else
                     f"{plural(n, 'reminder')} to do in iCloud" if n else "Nothing to do in iCloud")
+
+    # -- answering a Teams or WhatsApp chat (the sending itself is the readers': ideas_remote)
+
+    def chat_to_answer(self, item_id, kind):
+        """The chat an unread-chat item of `kind` is, for a reply to be sent to: only one that's in your list."""
+        with self.lock:
+            self.store.reload()
+            it = self.store.get_item(str(item_id))
+            if not it or core.chat_kind(it) != kind or not self.store.module_on(kind):
+                raise Problem("That chat isn't in the list any more")
+            if it.get("teams_kind") == "channel":
+                raise Problem("A channel's posts are answered in their own thread: open this one in Teams.")
+            return it[f"{kind}_chat"], it["title"]
+
+    def chat_answered(self, item_id, text):
+        with self.lock:
+            self.store.reload()
+            self.store.set_chat_reply(str(item_id), text)
 
     # -- git in a list's folder: commit what's there and push it (ideas_git, as the app's own menu does)
 

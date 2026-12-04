@@ -1152,7 +1152,9 @@ class TeamsReader:
     marked as read) is started by the first question and closes by itself when no more come.  A question
     it is slow to answer raises Waiting; asked again, it gets the answer that came in the meantime."""
 
-    FRESH = {"chats": 40, "messages": 15, "picture": 3600, "take": 300}     # seconds an answer is good for
+    # Seconds an answer is good for.  A reply's is kept for an hour, whatever it was: asked again (the
+    # phone asks again while it waits), the same reply is never sent a second time.
+    FRESH = {"chats": 40, "messages": 15, "picture": 3600, "take": 300, "send": 3600}
 
     def __init__(self, name="Teams", command=None):
         self.name = name
@@ -1213,7 +1215,8 @@ class TeamsReader:
                 del self.kept[k]
             hit = self.kept.get(key)
             # An answer is kept a while (a refusal a few seconds: long enough for whoever was waiting for it).
-            if hit and now - hit[0] < (self.FRESH.get(what.get("do"), 0) if hit[1].get("ok") else 4):
+            if hit and now - hit[0] < (self.FRESH.get(what.get("do"), 0)
+                                       if hit[1].get("ok") or what.get("do") == "send" else 4):
                 job, res = None, hit[1]
             else:
                 job = self.jobs.get(key)
@@ -1235,6 +1238,18 @@ class TeamsReader:
         if not res.get("ok"):
             raise Problem(str(res.get("error") or f"{self.name} couldn't be read"))
         return res
+
+    def asked(self, what):
+        """Has this very question been put already (answered or not)?"""
+        key = json.dumps(what, sort_keys=True)
+        with self.lock:
+            return key in self.jobs or key in self.kept
+
+    def forget(self, do):
+        """Drop the kept answers to questions of one kind: they're out of date."""
+        with self.lock:
+            for key in [k for k in self.kept if json.loads(k).get("do") == do]:
+                del self.kept[key]
 
     def close(self):
         with self.lock:
@@ -1597,6 +1612,20 @@ def make_handler(data_file, devs, teams=None, groups=None, whatsapp=None):
                 elif path == "/api/key":
                     send_key(str(body.get("id")), str(body.get("key")))
                     audit(dev, self.ip, "pressed", f"{body.get('id')}: {body.get('key')}")
+                    self._send(200, {"ok": True})
+                elif path in ("/api/teams/send", "/api/whatsapp/send"):     # your answer to a chat in the list
+                    kind = path.split("/")[2]
+                    text = str(body.get("text") or "").strip()
+                    nonce = str(body.get("nonce") or "")
+                    if not text or not re.fullmatch(r"[0-9a-z]{8,40}", nonce):
+                        raise Problem("Write something first")
+                    chat, title = app.chat_to_answer(body.get("item"), kind)
+                    first = not readers[kind].asked({"do": "send", "chat": chat, "text": text, "nonce": nonce})
+                    if first:
+                        audit(dev, self.ip, f"answered in {readers[kind].name}", f"{title}: {text[:200]}")
+                    ask_reader(kind, {"do": "send", "chat": chat, "text": text, "nonce": nonce}, wait=22)
+                    app.chat_answered(body.get("item"), text)
+                    readers[kind].forget("messages")        # the chat has one more message now
                     self._send(200, {"ok": True})
                 elif path in ("/api/teams/take", "/api/whatsapp/take"):     # the messages chosen, for an agent
                     kind = path.split("/")[2]
