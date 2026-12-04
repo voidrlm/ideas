@@ -845,7 +845,7 @@ class AgentGroups:
 
 
 GROUPS = AgentGroups()
-PICTURE_SHOWN = 3 << 20     # a Teams picture bigger than this isn't shown on the phone (it's still sent)
+PICTURE_SHOWN = 3 << 20     # a chat's picture bigger than this isn't shown on the phone (it's still sent)
 
 
 def save_upload(data_b64):
@@ -859,15 +859,15 @@ def save_upload(data_b64):
     return os.path.basename(chat.save_upload(UPLOADS, data))
 
 
-IMAGES_AT_ONCE = 16         # with one message: six from the phone, and those of the Teams messages
-TEAMS_PICTURES = 10         # of them, from the Teams messages chosen at one time
+IMAGES_AT_ONCE = 16         # with one message: six from the phone, and those of the Teams or WhatsApp messages
+TEAMS_PICTURES = 10         # of them, from the messages chosen at one time
 
 
 def upload_paths(names):
-    """Where the images of those names are: ones the phone sent (save_upload) or that came with Teams
-    messages (teams_take), and nothing else."""
+    """Where the images of those names are: ones the phone sent (save_upload) or that came with Teams or
+    WhatsApp messages (the readers' take), and nothing else."""
     paths = [os.path.join(UPLOADS, n) for n in names
-             if re.fullmatch(r"(phone|teams)-[0-9a-f-]+\.(jpg|png|gif|webp)", n or "")]
+             if re.fullmatch(r"(phone|teams|whatsapp)-[0-9a-f-]+\.(jpg|png|gif|webp)", n or "")]
     return [p for p in paths if os.path.exists(p)][:IMAGES_AT_ONCE]
 
 
@@ -1112,10 +1112,10 @@ def set_terminal_hook(on):
 
 # --------------------------------------------------------------------------- the web server
 
-# --------------------------------------------------------------------------- Teams chats, to choose messages from
+# --------------------------------------------------------------------------- Teams and WhatsApp chats, to choose messages from
 
 class Waiting(Exception):
-    """Teams hasn't answered yet: ask again."""
+    """The reader hasn't answered yet: ask again."""
 
 
 def teams_reader_command(account=None):
@@ -1133,16 +1133,30 @@ def teams_reader_command(account=None):
     return args
 
 
-class TeamsReader:
-    """Your recent Teams chats and their messages, read while the phone is choosing some.
+def whatsapp_reader_command(account=None):
+    """How the WhatsApp reader is started (ideas_whatsapp --serve), the same way."""
+    import ideas_orders as orders
+    if not orders.runtime_ready():
+        raise Problem("Link WhatsApp in Ideas on your computer first (open the WhatsApp list and press Link).")
+    args = [orders.runtime_python(), "-I", os.path.join(HERE, "ideas_whatsapp.py"), "--serve"]
+    if shutil.which("systemd-run"):
+        args = ["systemd-run", "--user", "--quiet", "--wait", "--pipe", "--collect",
+                "--description=Ideas: WhatsApp for your phone", *args]
+    return args
 
-    The reader (ideas_teams.serve: Chrome with no window, reading only, nothing marked as read) is started
-    by the first question and closes by itself when no more come.  A question Teams is slow to answer raises
-    Waiting; asked again, it gets the answer that came in the meantime."""
+
+class TeamsReader:
+    """Your recent Teams (or WhatsApp) chats and their messages, read while the phone is choosing some.
+
+    The reader (ideas_teams.serve or ideas_whatsapp.serve: Chrome with no window, reading only, nothing
+    marked as read) is started by the first question and closes by itself when no more come.  A question
+    it is slow to answer raises Waiting; asked again, it gets the answer that came in the meantime."""
 
     FRESH = {"chats": 40, "messages": 15, "picture": 3600, "take": 300}     # seconds an answer is good for
 
-    def __init__(self):
+    def __init__(self, name="Teams", command=None):
+        self.name = name
+        self.command = command      # how its program is started; None: teams_reader_command, as it is now
         self.lock = threading.Lock()
         self.proc = None
         self.jobs = {}              # question -> {"n", "done", "res", "proc"}
@@ -1151,15 +1165,15 @@ class TeamsReader:
 
     def _start(self, account):
         try:
-            proc = subprocess.Popen(teams_reader_command(account), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL, text=True)
+            proc = subprocess.Popen((self.command or teams_reader_command)(account), stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         except OSError as e:
-            raise Problem("Teams couldn't be opened on your computer") from e
+            raise Problem(f"{self.name} couldn't be opened on your computer") from e
         self.proc = proc
         threading.Thread(target=self._read, args=(proc,), daemon=True).start()
 
     def _read(self, proc):
-        why = "Teams closed on your computer. Try again"
+        why = f"{self.name} closed on your computer. Try again"
         for line in proc.stdout:
             try:
                 m = json.loads(line)
@@ -1213,13 +1227,13 @@ class TeamsReader:
                         self.proc.stdin.flush()
                     except (OSError, ValueError) as e:
                         del self.jobs[key]
-                        raise Problem("Teams closed on your computer. Try again") from e
+                        raise Problem(f"{self.name} closed on your computer. Try again") from e
         if job:
             if not job["done"].wait(wait):
                 raise Waiting()
             res = job["res"]
         if not res.get("ok"):
-            raise Problem(str(res.get("error") or "Teams couldn't be read"))
+            raise Problem(str(res.get("error") or f"{self.name} couldn't be read"))
         return res
 
     def close(self):
@@ -1231,7 +1245,7 @@ class TeamsReader:
 
 
 def _local_time(stamp):
-    """"3 Dec, 10:02" for a time as Teams gives it (2026-12-03T09:02:11.5Z), in this computer's time zone."""
+    """"3 Dec, 10:02" for a time as the readers give it (2026-12-03T09:02:11.5Z), in this computer's time zone."""
     try:
         t = dt.datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).astimezone()
     except ValueError:
@@ -1239,9 +1253,9 @@ def _local_time(stamp):
     return f"{t.day} {t.strftime('%b, %H:%M')}"
 
 
-def teams_text(title, messages):
-    """The messages you chose (ideas_teams.Reader.take), as an agent reads them: (text, names of the
-    pictures that go with it, what it is in a few words)."""
+def teams_text(title, messages, where="Teams"):
+    """The messages you chose (ideas_teams.Reader.take, or ideas_whatsapp's), as an agent reads them:
+    (text, names of the pictures that go with it, what it is in a few words)."""
     lines, pictures, files, kept = [], [], 0, 0
     for m in messages:
         who = (m.get("from") or "Someone") + (" (me)" if m.get("mine") else "")
@@ -1255,7 +1269,7 @@ def teams_text(title, messages):
         lines.append((f"[{when}] " if when else "") + f"{who}: {said}")
         for f in mine:
             files += 1
-            if f.get("saved"):          # the document itself, fetched from SharePoint
+            if f.get("saved"):          # the document itself, fetched from SharePoint or WhatsApp
                 kept += 1
                 lines.append(f"    file: {f.get('name')}, saved at {os.path.join(UPLOADS, f['saved'])}")
             else:
@@ -1263,8 +1277,9 @@ def teams_text(title, messages):
                              (f" [not fetched: {f['why']}]" if f.get("why") else ""))
         pictures += m.get("saved") or []
     n, sent = len(messages), pictures[:TEAMS_PICTURES]
+    link, links = (" and link", " and links") if where == "Teams" else ("", "")      # WhatsApp's files have no links
     count = lambda k, word: f"{k} {word}{'' if k == 1 else 's'}"       # noqa: E731
-    text = f"From my Teams chat “{title}” ({'one message' if n == 1 else f'{n} messages'}):\n\n" + "\n".join(lines)
+    text = f"From my {where} chat “{title}” ({'one message' if n == 1 else f'{n} messages'}):\n\n" + "\n".join(lines)
     if sent:
         text += ("\n\n" + ("The picture from these messages is attached." if len(pictures) == 1 else
                             f"The {len(sent)} pictures from these messages are attached, in the order they appear."
@@ -1277,10 +1292,10 @@ def teams_text(title, messages):
             "The files are saved on this computer at the paths given: read them from there." if kept == files else
             f"{kept} of the {files} files {'is' if kept == 1 else 'are'} saved on this computer at the "
             f"path{'' if kept == 1 else 's'} given: read {'it' if kept == 1 else 'them'} from there. "
-            "The rest couldn't be fetched: only their names and links.")
+            f"The rest couldn't be fetched: only their names{links}.")
     elif files:
-        text += ("\n\n" if not sent else " ") + ("The file couldn't be fetched: only its name and link."
-                                                 if files == 1 else "The files couldn't be fetched: only their names and links.")
+        text += ("\n\n" if not sent else " ") + (f"The file couldn't be fetched: only its name{link}."
+                                                 if files == 1 else f"The files couldn't be fetched: only their names{links}.")
     sub = ", ".join(x for x in (count(n, "message"), count(len(sent), "picture") if sent else "",
                                 count(files, "file") + ("" if kept == files else f" ({kept} fetched)") if files else "")
                     if x)
@@ -1367,19 +1382,21 @@ SECURITY_HEADERS = {
 }
 
 
-def make_handler(data_file, devs, teams=None, groups=None):
+def make_handler(data_file, devs, teams=None, groups=None, whatsapp=None):
     app = web.App(data_file, start_agent=start_in_folder, agents=launchers)
-    teams = teams or TeamsReader()
     groups = groups or GROUPS
+    readers = {"teams": teams or TeamsReader(),
+               "whatsapp": whatsapp or TeamsReader("WhatsApp", lambda account=None: whatsapp_reader_command())}
 
-    def ask_teams(what, wait=15):
-        """Ask the Teams reader, if Teams is turned on in Ideas."""
+    def ask_reader(kind, what, wait=15):
+        """Ask the Teams or WhatsApp reader, if that list is turned on in Ideas."""
+        reader = readers[kind]
         with app.lock:
             app.store.reload()
-            if not (app.store.list_of_kind("teams") and app.store.module_on("teams")):
-                raise Problem("Teams isn’t turned on in Ideas on your computer.")
-            account = app.store.settings.get("teams_account")
-        return teams.ask(what, account, wait)
+            if not (app.store.list_of_kind(kind) and app.store.module_on(kind)):
+                raise Problem(f"{reader.name} isn’t turned on in Ideas on your computer.")
+            account = app.store.settings.get("teams_account") if kind == "teams" else None
+        return reader.ask(what, account, wait)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "Ideas"
@@ -1504,14 +1521,15 @@ def make_handler(data_file, devs, teams=None, groups=None):
                 elif url.path == "/api/image":          # …and an attached image
                     data, ctype = app.image(dev["id"], q.get("name", ""), q.get("small") == "1")
                     self._send(200, data, ctype, cache="private, max-age=86400")
-                elif url.path == "/api/teams/chats":    # Teams, to choose messages from: your recent chats…
-                    self._send(200, {"chats": ask_teams({"do": "chats"})["chats"]})
-                elif url.path == "/api/teams/messages":     # …the newest messages of one…
-                    res = ask_teams({"do": "messages", "chat": q.get("chat", "")})
+                elif url.path in ("/api/teams/chats", "/api/whatsapp/chats"):
+                    # Teams or WhatsApp, to choose messages from: your recent chats…
+                    self._send(200, {"chats": ask_reader(url.path.split("/")[2], {"do": "chats"})["chats"]})
+                elif url.path in ("/api/teams/messages", "/api/whatsapp/messages"):     # …the newest messages of one…
+                    res = ask_reader(url.path.split("/")[2], {"do": "messages", "chat": q.get("chat", "")})
                     self._send(200, {k: res[k] for k in ("chat", "title", "kind", "messages")})
-                elif url.path == "/api/teams/picture":      # …and a picture in one of them
-                    res = ask_teams({"do": "picture", "chat": q.get("chat", ""), "id": q.get("id", ""),
-                                     "i": int(q.get("i") or 0)}, wait=20)
+                elif url.path in ("/api/teams/picture", "/api/whatsapp/picture"):       # …and a picture in one of them
+                    res = ask_reader(url.path.split("/")[2], {"do": "picture", "chat": q.get("chat", ""),
+                                                              "id": q.get("id", ""), "i": int(q.get("i") or 0)}, wait=20)
                     if os.path.getsize(res["path"]) > PICTURE_SHOWN:
                         raise Problem("That picture is too big to show here. It still goes to the agent")
                     with open(res["path"], "rb") as f:
@@ -1580,14 +1598,16 @@ def make_handler(data_file, devs, teams=None, groups=None):
                     send_key(str(body.get("id")), str(body.get("key")))
                     audit(dev, self.ip, "pressed", f"{body.get('id')}: {body.get('key')}")
                     self._send(200, {"ok": True})
-                elif path == "/api/teams/take":     # the Teams messages chosen, for an agent
+                elif path in ("/api/teams/take", "/api/whatsapp/take"):     # the messages chosen, for an agent
+                    kind = path.split("/")[2]
+                    where = readers[kind].name
                     ids = [str(i) for i in body.get("ids") or ()][:80]
                     os.makedirs(UPLOADS, mode=0o700, exist_ok=True)
-                    res = ask_teams({"do": "take", "chat": str(body.get("chat") or ""), "ids": ids, "into": UPLOADS},
-                                    wait=20)
-                    title = str(body.get("title") or "")[:160] or "Teams"
-                    text, images, sub = teams_text(title, res["messages"])
-                    audit(dev, self.ip, "took Teams messages for an agent", f"{title}: {sub}")
+                    res = ask_reader(kind, {"do": "take", "chat": str(body.get("chat") or ""), "ids": ids,
+                                            "into": UPLOADS}, wait=20)
+                    title = str(body.get("title") or "")[:160] or where
+                    text, images, sub = teams_text(title, res["messages"], where)
+                    audit(dev, self.ip, f"took {where} messages for an agent", f"{title}: {sub}")
                     self._send(200, {"text": text, "images": images, "label": title, "sub": sub})
                 elif path == "/api/start":
                     sid = start_session(data_file, str(body.get("project")), str(body.get("agent")),

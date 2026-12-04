@@ -72,6 +72,7 @@ cd ideas && ./install.sh
 - **Loans.** A tab in the Wallet for money you owe and money owed to you: pick **To Get** or **To Give** and type “Kashif 250”.
 - **Canvas.** Turn it on in Preferences and your pending Canvas assignments, quizzes and discussions come in as to-dos, soonest due first, each linked to its page in Canvas. Nothing to set up: it uses your Chrome sign-in. [More below](#canvas).
 - **Teams.** Turn it on in Preferences and every Teams chat with unread messages shows up, with what was said, **without being marked as read**, and a **Keep Me Available** switch stops Teams showing you as Away. [More below](#teams).
+- **WhatsApp.** Turn it on in Preferences, link it once by scanning a code with your phone, and every WhatsApp chat with unread messages shows up, with what was said, **without being marked as read**. [More below](#whatsapp).
 - **iCloud Reminders.** Turn it on in Preferences and the reminders still to do on your iPhone come in, grouped by their iCloud list, with due dates. A reminder you complete on your phone is ticked off here. It uses your Chrome sign-in and only reads. [More below](#icloud-reminders).
 - **Undo** for deletes and completions, and a full set of keyboard shortcuts.
 - **Private.** Everything is kept in one JSON file on your computer. No account, no cloud. Ideas only goes online when you press a button: Fetch All for your Walmart, AliExpress and Amazon orders, the refresh button for OnTrac package status, and Fetch in Canvas, Teams or Reminders. Nothing is fetched on its own, and nothing keeps running once Ideas is closed, except Keep Me Available in the Teams list and Remote Access while you have them on.
@@ -126,7 +127,7 @@ Use Ideas, and talk to your coding agents, from your phone, wherever you are.
 4. The page on your phone is Ideas itself, with two tabs:
    - **Lists**: every list, as on your computer. Add, edit, tick off and delete to-dos; attach photos; Shopping
      with its packages; the Wallet with Spent, Income and Loans (it asks for the Wallet's password if you set
-     one); Canvas, Teams and Reminders, each with its Fetch button. A to-do in a list linked to a folder can be
+     one); Canvas, Teams, WhatsApp and Reminders, each with its Fetch button. A to-do in a list linked to a folder can be
      sent to a coding agent from there. Changes show up in the app on your computer as you make them, and the
      other way round.
    - **Agents**: every Claude Code and Codex session on your computer, by the conversation's own title. Tap one
@@ -206,6 +207,12 @@ time Microsoft's sign-in hands the reader a session there (you're signed in alre
 each document is saved on your computer beside the pictures and the agent is given its path. One that
 can't be fetched still goes as its name and link, with the reason.
 
+**WhatsApp messages, for an agent.** With the WhatsApp list turned on and linked, the **+** button offers
+**WhatsApp Messages** too, and a chat in the WhatsApp list has **Send Messages to an Agent**: the same
+picker, reading through the hidden linked device that Fetch uses, with nothing marked as read. Pictures go
+attached, documents (up to six at a time, 25 MB each) are saved on your computer and the agent is given
+their paths; voice messages, videos and stickers go as a word saying what they were.
+
 **How it reaches the agents.** Claude Code writes each conversation to a file as it goes, and that's what the
 phone shows as a chat. What you type on the phone is typed into the session where it already runs, in the
 same terminal window, with nothing closed or restarted: Ideas borrows the window's end of the terminal from
@@ -260,7 +267,7 @@ commit is kept and the button pushes it next time.
 
 ## Shopping and packages
 
-Shopping and Wallet are built in (and Canvas, Teams and Reminders, once you turn them on); they can't be deleted or renamed (an existing list called
+Shopping and Wallet are built in (and Canvas, Teams, WhatsApp and Reminders, once you turn them on); they can't be deleted or renamed (an existing list called
 Shopping or Wallet becomes the built-in one). If you don't use one, turn it off under
 **Preferences → Modules** (<kbd>Ctrl</kbd>+<kbd>,</kbd>): it leaves the sidebar and search, and
 everything in it is kept for when you turn it back on.
@@ -356,6 +363,39 @@ notes. Its link button opens the newest message in Teams. It's fetched only when
   starts again when Ideas opens, and stops when you turn it off. About once a day Chrome runs with no
   window for a few seconds to renew its sign-in.
 
+## WhatsApp
+
+WhatsApp is off until you turn it on under **Preferences → Modules**. There's no sign-in to borrow from
+Chrome here: WhatsApp lets a computer read your chats by being one of your **linked devices**, so Ideas
+becomes one. Open the WhatsApp list and press **Link…**: Ideas shows the code WhatsApp Web would, and you
+scan it with your phone (WhatsApp → Settings → Linked Devices → Link a Device). That's once; the first
+time, your chats take up to a minute to come over from the phone.
+
+The WhatsApp list then shows one entry per chat with messages you haven't read, newest first: who it's
+with (or the group's name), how many are unread, and the unread messages themselves as the entry's notes,
+a picture or a file as a word in its place. Archived chats, channels and status updates are left out. It's
+fetched only when you press **Fetch**.
+
+- **Nothing is marked as read.** WhatsApp tells people you've read their messages when a chat is opened in
+  a window you're looking at. Ideas runs WhatsApp Web in a Chrome with no window, never opens a chat (the
+  messages are read from what WhatsApp Web keeps on this computer), tells the page it's in the background,
+  and replaces WhatsApp Web's own functions for "seen", "played", "online" and "typing" with ones that do
+  nothing. Nothing is typed or clicked, and no message is ever sent. One thing no linked device can avoid: a message that
+  arrives while it's reading counts as *delivered* (two grey ticks), as it does when it reaches your phone.
+- Unlike Teams, there are no separate requests to watch and refuse here (everything WhatsApp says goes down
+  one encrypted connection), so the points above are the whole of it. If WhatsApp changes its web app so
+  that Ideas can't find those functions any more, it still never opens a chat.
+- The linked device lives in a Chrome profile of Ideas' own (`~/.local/share/ideas/whatsapp-chrome`). The
+  WhatsApp Web you use in your browser is a different linked device and isn't touched. It shows up under
+  Linked Devices on your phone as Google Chrome; WhatsApp signs a linked device out by itself when your
+  phone hasn't been online for two weeks, and Ideas then asks you to link again.
+- A chat you read on your phone leaves the list at the next fetch. Ticking one off here hides it until a new
+  message arrives in it.
+- **Unlink WhatsApp…** in the list's menu signs the linked device out and deletes its profile.
+- WhatsApp Web's insides aren't a public interface and change now and then. If a fetch stops working after
+  one of their updates, `~/.local/share/ideas/orders-runtime/bin/python ideas_whatsapp.py --probe` prints
+  what Ideas finds in there, in counts and field names only: no names, no messages.
+
 ## iCloud Reminders
 
 iCloud Reminders is off until you turn it on under **Preferences → Modules**; it adds a **Reminders**
@@ -412,7 +452,7 @@ Your lists are kept in `~/.local/share/ideas` unless you delete that folder.
 Bug reports and pull requests are welcome. Ideas is plain Python with no build step:
 `ideas_core.py` holds the data model (no GTK), `ideas.py` the interface, `ideas_agents.py` finding and starting the coding agents,
 `ideas_remote.py` Remote Access (`ideas_web.py` the lists for the phone, `ideas_chat.py` Claude Code conversations as a chat, `ideas_usage.py` how much of the Cloudflare plan is used; the phone's page in `remote_web/` and the QR code from `ideas_qr.py`), `ideas_git.py` the
-commit-and-push feature, `ideas_canvas.py` the Canvas reader, `ideas_teams.py` the Teams reader, `ideas_presence.py` Keep Me Available, `ideas_icloud.py` the iCloud Reminders reader, `ideas_track.py` carrier detection and package tracking
+commit-and-push feature, `ideas_canvas.py` the Canvas reader, `ideas_teams.py` the Teams reader, `ideas_whatsapp.py` the WhatsApp reader, `ideas_presence.py` Keep Me Available, `ideas_icloud.py` the iCloud Reminders reader, `ideas_track.py` carrier detection and package tracking
 (`python3 ideas_track.py <number>` shows what Ideas sees for a package). Run `./ideas` from a clone to try your changes.
 
 If Ideas is useful to you, please ⭐ **star the repo**. It helps other people find it.

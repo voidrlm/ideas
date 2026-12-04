@@ -1,10 +1,10 @@
 // Ideas on your phone: the lists.  Everything the app on your computer shows: to-dos, Shopping and its
-// packages, the Wallet with its loans, and what's fetched from Canvas, Teams and iCloud Reminders.
+// packages, the Wallet with its loans, and what's fetched from Canvas, Teams, WhatsApp and iCloud Reminders.
 // (app.js has the shared pieces: api(), the screens, sheets, toasts.)
 'use strict';
 
 const PRIORITY = ['None', 'Low', 'Medium', 'High'];
-const KIND_ICON = { shopping: 'cart', wallet: 'wallet', canvas: 'cap', teams: 'chat', icloud: 'done' };
+const KIND_ICON = { shopping: 'cart', wallet: 'wallet', canvas: 'cap', teams: 'chat', whatsapp: 'chat', icloud: 'done' };
 
 let homeData = null, homeTimer = null, homeSeen = '';
 let listData = null, listTimer = null, listSeen = '';
@@ -960,12 +960,14 @@ function findItem(id) {
   return null;
 }
 
-// ---------------------------------------------------------------- Teams messages, for an agent
+// ---------------------------------------------------------------- Teams and WhatsApp messages, for an agent
+
+const CHAT_APPS = { teams: 'Teams', whatsapp: 'WhatsApp' };     // where chats are read from: what it's called
 
 const TEAMS_FACES = ['#5b5fc7', '#c4314b', '#038387', '#8764b8', '#ca5010', '#498205', '#0f6cbd', '#986f0b'];
 let teamsRun = 0;               // which opening of the picker this is: answers for an earlier one are dropped
 
-// Ask your computer about Teams.  It answers {wait: true} while Teams is still opening there.
+// Ask your computer about Teams or WhatsApp.  It answers {wait: true} while that is still opening there.
 async function teamsAsk(path, body, alive) {
   for (let i = 0; i < 14; i++) {
     const j = await api(path, body);
@@ -973,7 +975,7 @@ async function teamsAsk(path, body, alive) {
     if (!alive()) break;
     await sleep(500);
   }
-  throw new Error('Teams is taking too long on your computer. Try again.');
+  throw new Error(`${CHAT_APPS[path.split('/')[1]] || 'It'} is taking too long on your computer. Try again.`);
 }
 
 function teamsFace(name, kind) {
@@ -1008,8 +1010,8 @@ function teamsDay(d) {
 }
 
 // A picture in a message: asked for when it scrolls into view.
-async function teamsPicture(img, chat, id, i, alive) {
-  const path = `api/teams/picture?chat=${encodeURIComponent(chat)}&id=${encodeURIComponent(id)}&i=${i}`;
+async function teamsPicture(img, chat, id, i, alive, via) {
+  const path = `api/${via}/picture?chat=${encodeURIComponent(chat)}&id=${encodeURIComponent(id)}&i=${i}`;
   try {
     for (let n = 0; n < 6 && alive(); n++) {
       const r = await fetch(path, { headers: { Authorization: 'Bearer ' + (store(KEY_STORE) || '') } });
@@ -1020,22 +1022,24 @@ async function teamsPicture(img, chat, id, i, alive) {
         img.src = url;
         return;
       }
-      await sleep(600);       // {wait: true}: Teams hasn't handed it over yet
+      await sleep(600);       // {wait: true}: it hasn't been handed over yet
     }
   } catch (e) { /* shown as a picture that isn't there */ }
   img.replaceWith(el('span', 'tgone', 'Picture'));
 }
 
-// Choose messages from Teams: your recent chats (read on your computer as this opens), then one chat's
-// messages with a tick on each you tap.
-// opts: chat {id, title, kind}: open this chat straight away;  unread: tick its last so-many messages;
+// Choose messages from Teams or WhatsApp: your recent chats (read on your computer as this opens), then one
+// chat's messages with a tick on each you tap.
+// opts: via: 'teams' (if left out) or 'whatsapp';  chat {id, title, kind}: open this chat straight away;
+//       unread: tick its last so-many messages;
 //       actions: [[label, class, what to do with what was chosen ({note, label, sub, text, images})]]
 function teamsPicker(opts) {
   const run = ++teamsRun;
   const alive = () => run === teamsRun && $('#sheet').open;
+  const via = CHAT_APPS[opts.via] ? opts.via : 'teams', app = CHAT_APPS[via];
   let chats = null;
 
-  openSheet('Teams', (body) => {
+  openSheet(app, (body) => {
     body.classList.add('teams');
 
     const waitFor = (text) => {
@@ -1045,17 +1049,17 @@ function teamsPicker(opts) {
     };
     const failed = (e, again) => {
       if (e instanceof Unlinked || !alive()) return;
-      const w = emptyState('chat', 'Teams couldn’t be read', e.message);
+      const w = emptyState('chat', `${app} couldn’t be read`, e.message);
       w.append(button('btn', 'Try Again', again));
       body.replaceChildren(w);
     };
 
     const showChats = async () => {
-      $('#sheet-title').textContent = 'Teams';
+      $('#sheet-title').textContent = app;
       if (!chats) {
-        waitFor('Opening Teams on your computer…');
+        waitFor(`Opening ${app} on your computer…`);
         try {
-          chats = (await teamsAsk('api/teams/chats', undefined, alive)).chats;
+          chats = (await teamsAsk(`api/${via}/chats`, undefined, alive)).chats;
         } catch (e) { failed(e, showChats); return; }
         if (!alive()) return;
       }
@@ -1076,7 +1080,7 @@ function teamsPicker(opts) {
           row.append(teamsFace(c.title, c.kind), words);
           return row;
         }));
-        if (!found.length) rows.append(el('p', 'tnone', q ? `No chat matches “${input.value.trim()}”.` : 'No chats in Teams yet.'));
+        if (!found.length) rows.append(el('p', 'tnone', q ? `No chat matches “${input.value.trim()}”.` : `No chats in ${app} yet.`));
       };
       input.addEventListener('input', draw);
       draw();
@@ -1086,10 +1090,10 @@ function teamsPicker(opts) {
 
     const showChat = async (c) => {
       $('#sheet-title').textContent = c.title;
-      waitFor(chats ? 'Reading the chat…' : 'Opening Teams on your computer…');
+      waitFor(chats ? 'Reading the chat…' : `Opening ${app} on your computer…`);
       let d;
       try {
-        d = await teamsAsk('api/teams/messages?chat=' + encodeURIComponent(c.id), undefined, alive);
+        d = await teamsAsk(`api/${via}/messages?chat=` + encodeURIComponent(c.id), undefined, alive);
       } catch (e) { failed(e, () => showChat(c)); return; }
       if (!alive()) return;
       const ms = d.messages, on = new Set();
@@ -1117,7 +1121,7 @@ function teamsPicker(opts) {
         for (const en of entries) {
           if (!en.isIntersecting) continue;
           seen.unobserve(en.target);
-          teamsPicture(en.target, c.id, en.target.dataset.id, Number(en.target.dataset.i), alive);
+          teamsPicture(en.target, c.id, en.target.dataset.id, Number(en.target.dataset.i), alive, via);
         }
       }, { root: body, rootMargin: '300px 0px' });
 
@@ -1175,7 +1179,7 @@ function teamsPicker(opts) {
         acts.forEach((b) => { b.disabled = true; });
         count.textContent = 'Getting them ready…';
         try {
-          const t = await teamsAsk('api/teams/take', { chat: c.id, ids, title: c.title }, alive);
+          const t = await teamsAsk(`api/${via}/take`, { chat: c.id, ids, title: c.title }, alive);
           if (alive()) act({ note: true, label: t.label, sub: t.sub, text: t.text, images: t.images || [] });
         } catch (e) {
           if (!(e instanceof Unlinked)) toast(e.message);
@@ -1200,14 +1204,14 @@ function teamsPicker(opts) {
         all.hidden = !ms.length;
       }
 
-      if (opts.unread) {                // from the Teams list: the unread ones are what you came for
+      if (opts.unread) {                // from the list of unread chats: the unread ones are what you came for
         let left = opts.unread;
         for (let i = ms.length - 1; i >= 0 && left > 0; i--) if (!ms[i].mine) { on.add(i); left--; }
         if (on.size) for (let i = Math.min(...on); i < ms.length; i++) on.add(i);
       }
       draw();
       body.replaceChildren(head, thread, bar);
-      body.scrollTop = body.scrollHeight;          // the newest are at the bottom, as in Teams
+      body.scrollTop = body.scrollHeight;          // the newest are at the bottom, as in the app itself
     };
 
     if (opts.chat) showChat({ ...opts.chat }); else showChats();
@@ -1233,14 +1237,14 @@ async function sendNoteTo(note) {
   menu(items);
 }
 
-// From an agent's chat: Teams messages to go with the next message, or to send as they are.
-function attachTeams() {
+// From an agent's chat: Teams or WhatsApp messages to go with the next message, or to send as they are.
+function attachTeams(via) {
   const add = (note) => {
     attachments.push(note);
     renderAttachments();
     shut($('#sheet'));
   };
-  teamsPicker({ actions: [['Attach', 'quiet', add], ['Send', 'accent', (note) => { add(note); sendMessage(); }]] });
+  teamsPicker({ via, actions: [['Attach', 'quiet', add], ['Send', 'accent', (note) => { add(note); sendMessage(); }]] });
 }
 
 function openItem(it, kind) {
@@ -1272,9 +1276,9 @@ function openItem(it, kind) {
         thread.append(b);
       }
       body.append(thread);
-      // The chat as it is in Teams now, yours and the pictures too, to choose what an agent should see.
+      // The chat as it is in Teams or WhatsApp now, yours and the pictures too, to choose what an agent should see.
       if (it.chat) body.append(button('btn accent tsend', 'Send Messages to an Agent', () => teamsPicker({
-        chat: { id: it.chat, title: it.title, kind: it.what }, unread: it.unread || it.messages.length,
+        via: it.via, chat: { id: it.chat, title: it.title, kind: it.what }, unread: it.unread || it.messages.length,
         actions: [['Send to an Agent', 'accent', sendNoteTo]] })));
     } else {
       notes = el('textarea', 'notes-input');
@@ -1336,7 +1340,7 @@ function openItem(it, kind) {
     }
     const stack = el('div', 'stack');
     if (it.url) {
-      const a = el('a', 'btn', it.messages ? 'Open in Teams' : it.course ? 'Open in Canvas' : 'Open Its Page');
+      const a = el('a', 'btn', it.messages ? `Open in ${CHAT_APPS[it.via] || 'Teams'}` : it.course ? 'Open in Canvas' : 'Open Its Page');
       a.href = it.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
       stack.append(a);
     }

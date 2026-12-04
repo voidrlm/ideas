@@ -62,6 +62,12 @@ ITEM_DEFAULTS = {
     "unread": 0,              # how many messages in it you haven't read
     "teams_time": None,       # when the newest of them arrived, local time (YYYY-MM-DDTHH:MM)
     "teams_messages": [],     # those messages, oldest first: {"from", "time" (local), "text", "quote"}
+    # The same for an unread WhatsApp chat (ideas_whatsapp); `unread` is shared:
+    "whatsapp_chat": None,    # the chat's id in WhatsApp
+    "whatsapp_last": "",      # when its newest unread message arrived, in seconds (a newer one reopens it)
+    "whatsapp_kind": "",      # chat or group
+    "whatsapp_time": None,
+    "whatsapp_messages": [],
     # Filled for a reminder fetched from iCloud Reminders (ideas_icloud); `due` as for Canvas, or a whole day:
     "icloud_id": None,        # the reminder's iCloud record name, the same on every fetch
     "icloud_list": "",        # the iCloud list it's in
@@ -75,10 +81,12 @@ BUILTIN_LISTS = {
     "wallet": {"name": "Wallet", "color": "orange"},
     "canvas": {"name": "Canvas", "color": "red"},
     "teams": {"name": "Teams", "color": "purple"},
+    "whatsapp": {"name": "WhatsApp", "color": "green"},
     "icloud": {"name": "Reminders", "color": "yellow"},
 }
 # Built-in lists that stay off until they're turned on in Preferences (few people use them).
-OPT_IN_MODULES = ("canvas", "teams", "icloud")
+OPT_IN_MODULES = ("canvas", "teams", "whatsapp", "icloud")
+CHAT_KINDS = ("teams", "whatsapp")      # lists of unread chats: an item of one has <kind>_chat, _time, _messages…
 
 
 PACKAGE_DEFAULTS = {
@@ -180,9 +188,21 @@ def _msg_num(mid):
         return 0
 
 
+def chat_kind(item):
+    """Which reader an unread chat came from: "teams", "whatsapp", or None for anything else."""
+    return next((k for k in CHAT_KINDS if item.get(f"{k}_chat")), None)
+
+
 def chat_messages(item):
-    """The unread messages of a Teams chat, oldest first ([] for anything else)."""
-    return item.get("teams_messages") or []
+    """The unread messages of a Teams or WhatsApp chat, oldest first ([] for anything else)."""
+    kind = chat_kind(item)
+    return item.get(f"{kind}_messages") or [] if kind else []
+
+
+def chat_time(item):
+    """When the newest unread message of a chat arrived, local time (None for anything else)."""
+    kind = chat_kind(item)
+    return item.get(f"{kind}_time") if kind else None
 
 
 def _chat_line(msg):
@@ -770,8 +790,8 @@ class Store:
         open_ = [it for it in mine if not it["done"]]
         if self.list_kind(list_id) in ("canvas", "icloud"):     # soonest due first; those with no due date last
             open_.sort(key=lambda it: (not it.get("due"), it.get("due") or ""))
-        elif self.list_kind(list_id) == "teams":     # the newest message first
-            open_.sort(key=lambda it: it.get("teams_time") or "", reverse=True)
+        elif self.list_kind(list_id) in CHAT_KINDS:     # the newest message first
+            open_.sort(key=lambda it: chat_time(it) or "", reverse=True)
         if self.list_kind(list_id) == "icloud":     # a section per iCloud list, in iCloud's order; yours last
             order = list(self.settings.get("icloud_lists") or ())
             names = order + sorted({it["icloud_list"] for it in open_ if it.get("icloud_id")} - set(order))
@@ -883,6 +903,11 @@ class Store:
         """Bring the Teams list in line with your unread chats (ideas_teams.run).  See _sync_chats."""
         return self._sync_chats("teams", "teams", chats, "Teams chat",
                                 lambda c: {"teams_kind": c.get("kind") or "chat"})
+
+    def sync_whatsapp(self, chats):
+        """Bring the WhatsApp list in line with your unread chats (ideas_whatsapp.run).  See _sync_chats."""
+        return self._sync_chats("whatsapp", "whatsapp", chats, "WhatsApp chat",
+                                lambda c: {"whatsapp_kind": c.get("kind") or "chat"})
 
     def _sync_chats(self, kind, prefix, chats, untitled, extra=None, notify=True):
         """Bring the list of `kind` in line with the unread chats a reader returned.

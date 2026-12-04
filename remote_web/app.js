@@ -1600,7 +1600,7 @@ async function sendMessage() {
   $('#send-btn').classList.add('sent');
   fastUntil = Date.now() + 8000;
   try {
-    const names = notes.flatMap((n) => n.images || []);       // the pictures that came with Teams messages, first
+    const names = notes.flatMap((n) => n.images || []);       // the pictures that came with Teams or WhatsApp messages, first
     for (const a of images) names.push((await api('api/attach', { id: current.id, data: a.b64 })).name);
     await api('api/send', { id: current.id, text, enter: true, images: names });
     setTimeout(refreshChat, 300);
@@ -1779,8 +1779,11 @@ function wire() {
   });
   $('#attach-btn').addEventListener('click', () => {
     const pick = () => $('#attach-file').click();
-    if (homeData && !homeData.lists.some((l) => l.kind === 'teams')) pick();      // no Teams in Ideas: images only
-    else menu([['Photo or Image', pick], ['Teams Messages', attachTeams]]);
+    // Messages from the chat apps that are turned on in Ideas; with none, images only.
+    const has = (kind) => !homeData || homeData.lists.some((l) => l.kind === kind);
+    const from = [has('teams') && ['Teams Messages', () => attachTeams('teams')],
+                  homeData && has('whatsapp') && ['WhatsApp Messages', () => attachTeams('whatsapp')]].filter(Boolean);
+    if (from.length) menu([['Photo or Image', pick], ...from]); else pick();
   });
   $('#attach-file').addEventListener('change', (ev) => { attach(imageFiles(ev.target.files)); ev.target.value = ''; });
   const prompt = $('#prompt');

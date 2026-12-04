@@ -1,0 +1,966 @@
+"""List your unread WhatsApp messages without marking anything as read.
+
+Run as a script in the same Python as ideas_orders (its runtime, with Playwright) and prints one JSON
+object.  No GTK in here.
+
+How it signs in.  WhatsApp has no password to borrow: a computer reads your chats by being one of your
+linked devices.  So Ideas is one, in a Chrome profile of its own (~/.local/share/ideas/whatsapp-chrome)
+that no window ever shows.  You link it once (--link prints the code WhatsApp Web shows, and Ideas draws
+it for your phone to scan); after that the profile holds the keys and nothing has to be typed.  The
+WhatsApp Web you may have open in your own Chrome is another linked device and is left alone: a linked
+device can't be copied, two copies of one would break each other.
+
+Why nothing is marked as read.  WhatsApp tells people you've read their messages when a chat is opened
+on the screen of a window you're looking at.  Here:
+  * No chat is ever opened.  Nothing on the page is clicked or typed into.  The chats and messages are
+    read out of what WhatsApp Web keeps in memory, and older ones are loaded with the function it uses
+    itself when you scroll up, which reads this computer's copy.
+  * The page is told it is hidden and not in focus, which is when WhatsApp marks nothing as seen and
+    doesn't show you as online.
+  * WhatsApp Web's own functions that send "seen", "played" and "online", and that say you're typing,
+    are replaced with ones that do nothing (REFUSE below), so even a chat that did open would stay unread.
+Everything WhatsApp says travels down one encrypted connection, so unlike ideas_teams there is no way to
+watch the requests and refuse the ones that write: the three things above are what there is.  What a
+linked device can't avoid: messages that arrive while it's reading count as delivered (two grey ticks),
+as they do on your phone.
+
+Output: {"ok": true, "chats": [chat, ...]} | {"ok": false, "error": "...", "link": true if it isn't linked}
+chat:    {"id", "kind", "title", "url", "time", "unread", "last", "messages": [message, ...]}   newest first
+         kind: chat | group
+message: {"id", "from", "time", "text", "quote": {"from", "text"} | null, "url"}                oldest first
+
+    ~/.local/share/ideas/orders-runtime/bin/python ideas_whatsapp.py [--link | --serve | --unlink | --probe]
+
+--link    a line of JSON each time the code to scan changes ({"qr": "..."}), then {"linked": true, "name"}
+          or {"linked": false, "error"}.  It ends when stdin closes.
+--serve   keeps the same Chrome open for a while and answers questions, a line of JSON each, for choosing
+          messages on the phone: the same questions and answers as ideas_teams --serve.
+--unlink  signs this linked device out and deletes its profile.
+--probe   what WhatsApp Web looks like inside, in counts and names of fields: no names, no messages.
+"""
+
+import asyncio
+import base64
+import contextlib
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # run with -I: find ideas_orders
+import ideas_orders as orders  # noqa: E402
+from ideas_orders import Problem  # noqa: E402
+
+PROFILE = os.path.join(os.path.dirname(orders.RUNTIME), "whatsapp-chrome")
+URL = "https://web.whatsapp.com/"
+HOST = "web.whatsapp.com"
+
+READY_WAIT = 75          # seconds for WhatsApp Web to connect
+SETTLE = 12              # at most this long after connecting for what came while it was closed
+LINK_WAIT = 300          # seconds the code to scan is offered
+FIRST_SYNC = 90          # seconds, after linking, for your chats to come over from the phone
+MAX_CHATS = 60
+PAGE_SIZE = 50           # newest unread messages read per chat
+RECENT_CHATS = 200       # chats offered to choose from, newest first
+THREAD_SIZE = 60         # newest messages of the chat you open
+IDLE = 100               # seconds --serve stays open with nothing asked
+MEDIA_LIMIT = 12 << 20   # a picture
+DOC_LIMIT = 25 << 20     # a document bigger than this isn't fetched
+DOCS_AT_ONCE = 6         # documents fetched for the messages chosen at one time
+CHUNK = 3 << 20          # a file comes out of the page in pieces this big
+MEDIA_KINDS = ((b"\xff\xd8\xff", "jpg", "image/jpeg"), (b"\x89PNG\r\n", "png", "image/png"),
+               (b"GIF8", "gif", "image/gif"), (b"RIFF", "webp", "image/webp"))
+UNPAIRED = ("UNPAIRED", "UNPAIRED_IDLE")
+NOT_LINKED = "WhatsApp isn't linked yet. Open the WhatsApp list in Ideas on your computer and press Link."
+
+
+class NotLinked(Problem):
+    """WhatsApp Web shows its code to scan: this profile isn't one of your linked devices (any more)."""
+
+    def __init__(self):
+        super().__init__(NOT_LINKED)
+
+
+# What WhatsApp Web's own code is kept from doing, by module and function (see the top of this file).
+REFUSE = {
+    # a chat counted as seen, by you looking at it or by "Mark as read" / "Mark as unread"
+    "WAWebUpdateUnreadChatAction": ["sendSeen", "sendSeenDebounced", "markSeen", "markUnread", "markUnseen"],
+    "WAWebChatSendConversationSeen": ["sendConversationSeen"],
+    # the blue ticks themselves
+    "WAWebSendReadReceiptJob": ["markChatRead", "markEditedMsgsRead", "markStatusRead", "sendAddOnReadReceipts"],
+    # a voice message counted as played, a channel's post as viewed
+    "WAWebMarkPlayedMsgAction": ["markPlayed"],
+    "WAWebNewsletterSendViewReceiptAction": ["sendViewReceipt"],
+    # "online", "typing…", "recording…"
+    "WAWebPresenceChatAction": ["sendPresenceAvailable", "markComposing", "markRecording"],
+    "WAWebContactPresenceBridge": ["setPresenceAvailable"],
+    "WAWebChatStateBridge": ["sendChatStateComposing", "sendChatStateRecording"],
+}
+SEEN_GUARD = "WAWebUpdateUnreadChatAction.sendSeen"
+
+# Runs in WhatsApp Web's page before its own code.  window.__ideas is what this file asks.
+INIT_JS = r"""(() => {
+  if (location.hostname !== '__HOST__' || window.__ideas) return;
+  // The page believes it's in the background.
+  try {
+    Object.defineProperty(Document.prototype, 'visibilityState', { get: () => 'hidden', configurable: true });
+    Object.defineProperty(Document.prototype, 'hidden', { get: () => true, configurable: true });
+    Document.prototype.hasFocus = () => false;
+  } catch (e) {}
+
+  const REFUSE = __REFUSE__;
+  const HARD = { 'WAWebChatSendConversationSeen.sendConversationSeen': true };
+  const refused = [];
+  const map = () => { try { return window.require('__debug').modulesMap || null; } catch (e) { return null; } };
+  const req = (name) => { try { return window.require(name) || null; } catch (e) { return null; } };
+  // A module WhatsApp has already run itself: asking for one it hasn't would run it before its time.
+  const got = (name) => {
+    if (typeof window.require !== 'function') return null;
+    const m = map();
+    if (m && !(m[name] && m[name].factoryFinished)) return null;
+    return req(name);
+  };
+
+  function refuse(label) {
+    const f = function () {
+      if (refused.length < 200) refused.push(label);
+      return HARD[label] ? Promise.reject(new Error('Ideas only reads')) : Promise.resolve();
+    };
+    f.__ideas = true;
+    return f;
+  }
+  function put(x, name, f) {
+    try { x[name] = f; } catch (e) {}
+    if (x[name] !== f) {
+      try { Object.defineProperty(x, name, { value: f, writable: true, configurable: true, enumerable: true }); } catch (e) {}
+    }
+    return x[name] === f;
+  }
+  // Replace the functions of REFUSE; force: also in modules WhatsApp hasn't run yet.
+  function guard(force) {
+    const placed = [], missing = [];
+    if (typeof window.require !== 'function') return { placed, missing: ['require'] };
+    for (const mod of Object.keys(REFUSE)) {
+      const x = force ? req(mod) : got(mod);
+      for (const name of REFUSE[mod]) {
+        const label = mod + '.' + name;
+        if (x && typeof x[name] === 'function' && (x[name].__ideas || put(x, name, refuse(label)))) placed.push(label);
+        else missing.push(label);
+      }
+    }
+    const P = force ? req('WASendPresenceStatusProtocol') : got('WASendPresenceStatusProtocol');
+    if (P && typeof P.sendPresenceStatusProtocol === 'function' && !P.sendPresenceStatusProtocol.__ideas) {
+      const real = P.sendPresenceStatusProtocol;
+      const f = function (a) {
+        if (a && a.status === 'available') { if (refused.length < 200) refused.push('online'); return Promise.resolve(); }
+        return real.apply(this, arguments);
+      };
+      f.__ideas = true;
+      put(P, 'sendPresenceStatusProtocol', f);
+    }
+    return { placed, missing };
+  }
+  const watch = setInterval(() => { try { if (!guard(false).missing.length) clearInterval(watch); } catch (e) {} }, 150);
+
+  // ---- reading
+
+  const arr = (c) => (!c ? [] : typeof c.getModelsArray === 'function' ? c.getModelsArray()
+    : Array.isArray(c.models) ? c.models : Array.isArray(c._models) ? c._models : Array.isArray(c) ? c : []);
+  const sid = (id) => {
+    if (!id) return '';
+    if (typeof id === 'string') return id;
+    if (typeof id._serialized === 'string') return id._serialized;
+    try { const s = String(id); return s === '[object Object]' ? '' : s; } catch (e) { return ''; }
+  };
+  const str = (v) => (typeof v === 'string' ? v.trim() : '');
+  const first = (...tries) => {
+    for (const f of tries) { try { const v = str(f()); if (v) return v; } catch (e) {} }
+    return '';
+  };
+  const within = (p, ms) => Promise.race([Promise.resolve(p), new Promise((_, no) => setTimeout(() => no(new Error('slow')), ms))]);
+  const serverOf = (id) => (sid(id).split('@')[1] || '');
+  const userOf = (id) => sid(id).split('@')[0].split(':')[0];
+  const phone = (id) => (serverOf(id) === 'c.us' && /^\d{6,}$/.test(userOf(id)) ? '+' + userOf(id) : '');
+
+  function contactName(c, msg) {
+    const G = req('WAWebFrontendContactGetters');
+    return first(() => c.name, () => c.verifiedName, () => c.pushname, () => msg.notifyName,
+                 () => G.getFormattedName(c), () => c.formattedName, () => c.shortName);
+  }
+  // Is this id yours?  (You have two: your number, and the id WhatsApp uses in its place.)
+  function isMe(wid) {
+    const u = userOf(wid);
+    if (!u) return false;
+    const mine = [];
+    try { mine.push(userOf(req('WAWebConnModel').Conn.wid)); } catch (e) {}
+    const U = req('WAWebUserPrefsMeUser');
+    for (const f of ['getMaybeMePnUser', 'getMaybeMeLidUser']) { try { mine.push(userOf(U[f]())); } catch (e) {} }
+    return mine.includes(u);
+  }
+  function who(wid, msg) {
+    if (!msg && isMe(wid)) return 'You';
+    let c = null;
+    try { c = msg && msg.senderObj; } catch (e) {}
+    if (!c && wid) { try { c = req('WAWebCollections').Contact.get(wid); } catch (e) {} }
+    return contactName(c, msg) || phone(wid);
+  }
+  // chat | group; '' for what isn't a chat: status updates, channels, broadcast lists
+  function kindOf(c) {
+    const s = serverOf(c && c.id);
+    return s === 'g.us' ? 'group' : s === 'c.us' || s === 'lid' ? 'chat' : '';
+  }
+  function titleOf(c) {
+    return first(() => c.formattedTitle, () => c.name, () => c.groupMetadata.subject, () => contactName(c.contact, null))
+      || phone(c.id) || 'Chat';
+  }
+
+  const TEXT = { chat: 1, buttons_response: 1, list_response: 1, template_button_reply: 1, interactive_response: 1 };
+  const SKIP = { revoked: 1, e2e_notification: 1, notification: 1, notification_template: 1, gp2: 1, protocol: 1,
+                 broadcast_notification: 1, newsletter_notification: 1, call_log: 1, debug: 1, debug_placeholder: 1,
+                 history_bundle: 1, 'group-history': 1, message_history_notice: 1, keep_in_chat: 1, pin_message: 1,
+                 pinned_message: 1, reaction: 1, reaction_enc: 1, poll_update: 1, event_response: 1, loading_media: 1,
+                 biz_content_placeholder: 1, biz_cover_photo: 1, 'biz-cover-photo': 1, automated_greeting_message: 1,
+                 message_edit_encrypted: 1, event_edit_encrypted: 1, comment: 1, unknown: 1 };
+  let systemTypes = null;
+  function isSystem(type) {
+    if (SKIP[type]) return true;
+    if (systemTypes === null) {
+      systemTypes = new Set();
+      try { for (const t of req('WAWebMsgType').SYSTEM_MESSAGE_TYPES || []) systemTypes.add(t); } catch (e) {}
+    }
+    return systemTypes.has(type);
+  }
+  const clock = (s) => { s = Math.round(Number(s) || 0); return s > 0 ? ' ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') : ''; };
+  const words = (type) => '[' + String(type || 'message').replace(/[_-]+/g, ' ') + ']';
+
+  // What a message quoted, and its words: {from, text}.
+  function quoteOf(m) {
+    let q = null;
+    try { q = m.quotedMsg; } catch (e) {}
+    if (!q || typeof q !== 'object') return null;
+    const t = str(q.type) || 'chat';
+    const text = TEXT[t] ? str(q.body) : str(q.caption) || (t === 'image' ? '[picture]' : t === 'document' ? '[file' + (str(q.filename) ? ': ' + str(q.filename) : '') + ']'
+      : t === 'ptt' ? '[voice message]' : words(t));
+    let from = '';
+    try { from = who(m.quotedParticipant, null); } catch (e) {}
+    return text || from ? { from, text: text.slice(0, 300) } : null;
+  }
+
+  // A message as plain values, or null for what isn't one (someone joined, a call, a deleted message…).
+  function plain(m) {
+    if (!m || !m.id) return null;
+    const type = str(m.type);
+    if (!type || isSystem(type)) return null;
+    const o = { id: sid(m.id), mine: !!m.id.fromMe, t: Number(m.t) || 0, type, from: '', text: '', quote: null,
+                picture: null, file: null };
+    if (!o.id) return null;
+    if (!o.mine) { try { o.from = who(m.author || m.from, m); } catch (e) {} }
+    const body = typeof m.body === 'string' ? m.body : '', cap = str(m.caption);
+    let once = false;
+    try { once = !!m.isViewOnce; } catch (e) {}
+    if (TEXT[type]) o.text = body.trim();
+    else if (type === 'image') {
+      if (once) o.text = '[a photo to view once]';
+      else { o.picture = { w: Number(m.width) || 0, h: Number(m.height) || 0, size: Number(m.size) || 0 }; o.text = cap; }
+    } else if (type === 'video') o.text = [once ? '[a video to view once]' : m.isGif ? '[GIF]' : '[video' + clock(m.duration) + ']', cap].filter(Boolean).join(' ');
+    else if (type === 'ptt') o.text = '[voice message' + clock(m.duration) + ']';
+    else if (type === 'audio') o.text = '[audio' + clock(m.duration) + ']';
+    else if (type === 'document') {
+      const name = str(m.filename) || cap || 'document';
+      o.file = { name, type: (/\.([A-Za-z0-9]{1,8})$/.exec(name) || [])[1] || '', size: Number(m.size) || 0 };
+      o.text = cap && cap !== name ? cap : '';
+    } else if (type === 'sticker') o.text = '[sticker]';
+    else if (type === 'location') {
+      const at = [str(m.loc), Number(m.lat) && Number(m.lng) ? Number(m.lat).toFixed(5) + ', ' + Number(m.lng).toFixed(5) : ''].filter(Boolean).join(' ');
+      o.text = '[location' + (at ? ': ' + at : '') + ']';
+    } else if (type === 'vcard') o.text = '[contact' + (str(m.vcardFormattedName) ? ': ' + str(m.vcardFormattedName) : '') + ']';
+    else if (type === 'multi_vcard') o.text = '[contacts]';
+    else if (type === 'poll_creation') {
+      let options = [];
+      try { options = (m.pollOptions || []).map((p) => str(p && p.name)).filter(Boolean); } catch (e) {}
+      o.text = '[poll: ' + str(m.pollName) + (options.length ? ' (' + options.join(' / ') + ')' : '') + ']';
+    } else if (type === 'ciphertext') o.text = '[a message that hasn’t reached this computer yet]';
+    else o.text = [words(type), cap].filter(Boolean).join(' ');
+    o.quote = quoteOf(m);
+    return o;
+  }
+
+  // …in its chat: with one person, what they wrote goes by the chat's name, as WhatsApp shows it.
+  function plainIn(c, m) {
+    const p = plain(m);
+    if (p && !p.mine && kindOf(c) === 'chat') p.from = titleOf(c);
+    return p;
+  }
+
+  function chatOf(id) {
+    const C = req('WAWebCollections');
+    let c = null;
+    try { c = C.Chat.get(id); } catch (e) {}
+    return c || arr(C && C.Chat).find((x) => sid(x.id) === id) || null;
+  }
+  const unreadOf = (c) => { const n = Number(c.unreadCount) || 0; return n > 0 ? n : n < 0 || c.markedUnread ? 1 : 0; };
+
+  // A chat's messages, oldest first: what's in memory, and earlier ones until enough(list) says so.
+  async function recent(c, enough) {
+    const L = req('WAWebChatLoadMessages');
+    const seen = new Map();
+    const take = (list) => { for (const m of arr(list)) { const k = sid(m && m.id); if (k && !seen.has(k)) seen.set(k, m); } };
+    const now = () => [...seen.values()].map((m) => plainIn(c, m)).filter(Boolean).sort((a, b) => a.t - b.t);
+    take(c.msgs);
+    for (let i = 0; i < 10 && L && typeof L.loadEarlierMsgs === 'function' && !enough(now()); i++) {
+      let more = null;
+      try { more = await within(L.loadEarlierMsgs({ chat: c }), 9000); } catch (e) {
+        try { more = await within(L.loadEarlierMsgs(c), 9000); } catch (e2) { break; }
+      }
+      const before = seen.size;
+      take(more); take(c.msgs);
+      if (seen.size === before) break;
+    }
+    // In the order WhatsApp keeps them, where it has them.
+    const order = new Map(arr(c.msgs).map((m, i) => [sid(m && m.id), i]));
+    return now().sort((a, b) => a.t - b.t || (order.get(a.id) || 0) - (order.get(b.id) || 0));
+  }
+
+  function row(c) {
+    let last = null;
+    const ms = arr(c.msgs);
+    for (let i = ms.length - 1; i >= 0 && !last; i--) last = plainIn(c, ms[i]);
+    const said = last ? [last.text, last.picture ? 'Picture' : '', last.file ? last.file.name : ''].filter(Boolean).join(' ') : '';
+    return { id: sid(c.id), kind: kindOf(c), title: titleOf(c), t: Number(c.t) || (last ? last.t : 0), unread: unreadOf(c),
+             phone: phone(c.id).slice(1), said: said.replace(/\s+/g, ' ').slice(0, 140), by: last && kindOf(c) === 'group' ? last.from : '',
+             mine: last ? last.mine : false };
+  }
+  const listed = () => arr((req('WAWebCollections') || {}).Chat).filter((c) => kindOf(c) && Number(c.t) > 0);
+
+  const api = window.__ideas = {
+    refused,
+    guard,
+    state() {
+      const out = { require: typeof window.require === 'function', qr: null, state: null, synced: false, offline: false,
+                    chats: 0, name: '' };
+      const q = document.querySelector('[data-ref]');
+      if (q) out.qr = q.getAttribute('data-ref') || null;
+      const S = got('WAWebSocketModel'), cmd = got('WAWebCmd'), C = got('WAWebCollections'), conn = got('WAWebConnModel');
+      if (S && S.Socket) { out.state = S.Socket.state || null; out.synced = S.Socket.hasSynced === true; }
+      if (cmd && cmd.Cmd) out.offline = cmd.Cmd.isOfflineDeliveryEnd === true;
+      if (C && C.Chat) out.chats = arr(C.Chat).length;
+      if (conn && conn.Conn) out.name = str(conn.Conn.pushname);
+      return out;
+    },
+    chats(max) {
+      return listed().filter((c) => !c.archive).sort((a, b) => (b.t || 0) - (a.t || 0)).slice(0, max).map(row);
+    },
+    // The chats with something unread, each with its unread messages.
+    async unread(maxChats, perChat) {
+      const out = [];
+      const some = listed().filter((c) => !c.archive && unreadOf(c)).sort((a, b) => (b.t || 0) - (a.t || 0));
+      for (const c of some.slice(0, maxChats)) {
+        const n = unreadOf(c), want = Math.min(n, perChat);
+        const theirs = (list) => list.filter((m) => !m.mine);
+        const ms = theirs(await recent(c, (list) => theirs(list).length >= want)).slice(-want);
+        if (ms.length) out.push({ ...row(c), unread: n, messages: ms });
+      }
+      return out;
+    },
+    async thread(id, size) {
+      const c = chatOf(id);
+      if (!c) return null;
+      return { ...row(c), messages: (await recent(c, (list) => list.length >= size)).slice(-size) };
+    },
+    // A picture or a document, fetched and kept here for chunk() to hand over.
+    files: {},
+    async media(chat, id, limit) {
+      const C = req('WAWebCollections');
+      let m = null;
+      try { m = C.Msg.get(id); } catch (e) {}
+      if (!m) { const c = chatOf(chat); m = arr(c && c.msgs).find((x) => sid(x.id) === id) || null; }
+      if (!m) return { error: 'gone' };
+      let once = false;
+      try { once = !!m.isViewOnce; } catch (e) {}
+      if (once) return { error: 'once' };
+      if (Number(m.size) > limit) return { error: 'big' };
+      let buf = null, why = '';
+      const asBuffer = async (x) => {
+        if (!x) return null;
+        if (x instanceof ArrayBuffer) return x;
+        if (ArrayBuffer.isView(x)) return x.buffer.slice(x.byteOffset, x.byteOffset + x.byteLength);
+        if (typeof x.arrayBuffer === 'function') return await x.arrayBuffer();
+        if (x.data) return asBuffer(x.data);
+        return null;
+      };
+      try {
+        // WhatsApp's own download measures itself as it goes: it's handed something that takes any note.
+        const note = new Proxy(function () {}, {
+          get: (t, k) => (k === 'then' ? undefined : k === Symbol.toPrimitive ? () => 0 : note), apply: () => note });
+        const dm = req('WAWebDownloadManager').downloadManager;
+        buf = await asBuffer(await within(dm.downloadAndMaybeDecrypt({
+          directPath: m.directPath, encFilehash: m.encFilehash, filehash: m.filehash, mediaKey: m.mediaKey,
+          mediaKeyTimestamp: m.mediaKeyTimestamp, type: m.type, mimetype: m.mimetype,
+          signal: new AbortController().signal, downloadQpl: note }), 90000));
+      } catch (e) { why = String(e && e.message || e).slice(0, 120); }
+      if (!buf) {
+        try {
+          await within(m.downloadMedia({ downloadEvenIfExpensive: true, isUserInitiated: true, rmrReason: 1 }), 90000);
+          const b = m.mediaData && m.mediaData.mediaBlob;
+          buf = await asBuffer(b && (typeof b.forceToBlob === 'function' ? b.forceToBlob() : b._blob || b));
+        } catch (e) { why = why || String(e && e.message || e).slice(0, 120); }
+      }
+      if (!buf) return { error: 'failed', why };
+      if (buf.byteLength > limit) return { error: 'big' };
+      const key = Math.random().toString(36).slice(2);
+      api.files[key] = new Uint8Array(buf);
+      return { key, size: buf.byteLength, mime: str(m.mimetype) };
+    },
+    chunk(key, from, size) {
+      const all = api.files[key];
+      if (!all) return null;
+      const part = all.subarray(from, from + size);
+      let s = '';
+      for (let i = 0; i < part.length; i += 0x8000) s += String.fromCharCode.apply(null, part.subarray(i, i + 0x8000));
+      return btoa(s);
+    },
+    drop(key) { delete api.files[key]; },
+    // This linked device, signed out: what Log Out does in WhatsApp Web.
+    async logout() {
+      const S = req('WAWebSocketModel');
+      if (!S || !S.Socket || typeof S.Socket.logout !== 'function') return false;
+      await within(S.Socket.logout(), 15000);
+      return true;
+    },
+    // What's in here, without anyone's names or words.
+    async probe() {
+      const out = { state: api.state(), guard: guard(true), refused: refused.length, chats: [] };
+      out.state.qr = out.state.qr ? out.state.qr.length : null; out.state.name = out.state.name.length;
+      const L = req('WAWebChatLoadMessages'), dm = req('WAWebDownloadManager');
+      out.modules = { load: !!(L && typeof L.loadEarlierMsgs === 'function'),
+                      media: !!(dm && dm.downloadManager && typeof dm.downloadManager.downloadAndMaybeDecrypt === 'function') };
+      const all = listed();
+      out.count = { all: arr((req('WAWebCollections') || {}).Chat).length, chats: all.length, unread: all.filter(unreadOf).length,
+                    archived: all.filter((c) => c.archive).length, groups: all.filter((c) => kindOf(c) === 'group').length };
+      for (const c of all.sort((a, b) => (b.t || 0) - (a.t || 0)).slice(0, 4)) {
+        const before = arr(c.msgs).length;
+        let after = -1, err = '';
+        try { after = (await recent(c, (list) => list.length >= 30)).length; } catch (e) { err = String(e).slice(0, 80); }
+        const types = {};
+        for (const m of arr(c.msgs)) types[str(m.type)] = (types[str(m.type)] || 0) + 1;
+        const r = row(c);
+        out.chats.push({ kind: r.kind, title: r.title.length, unread: r.unread, t: r.t > 0, memory: before, read: after, err, types,
+                         named: arr(c.msgs).map((m) => plainIn(c, m)).filter((p) => p && !p.mine && p.from).length });
+      }
+      return out;
+    },
+  };
+})();"""
+
+
+def init_js(host=None):
+    return INIT_JS.replace("__HOST__", host or HOST).replace("__REFUSE__", json.dumps(REFUSE))
+
+
+# --------------------------------------------------------------------------- reading the answers
+
+def iso_time(t):
+    """WhatsApp's seconds since 1970 as '2026-12-04T09:00:00Z' ('' for none)."""
+    try:
+        t = float(t)
+    except (TypeError, ValueError):
+        return ""
+    if t <= 0:
+        return ""
+    return dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def chat_link(row):
+    """Where a chat opens in WhatsApp Web (a chat with one person; a group only has the front page)."""
+    return f"https://web.whatsapp.com/send?phone={row['phone']}" if row.get("phone") else URL
+
+
+def message_words(m):
+    """A message as one piece of text: what was written, and a word for its picture or file."""
+    file = m.get("file") or {}
+    parts = [m.get("text") or "", "[picture]" if m.get("picture") else "",
+             f"[file: {file.get('name')}]" if file else ""]
+    return " ".join(p for p in parts if p).strip()
+
+
+def chat_entry(row):
+    """An unread chat as the list keeps it."""
+    url = chat_link(row)
+    msgs = [{"id": m["id"], "from": m.get("from") or "", "time": iso_time(m.get("t")), "text": message_words(m),
+             "quote": m.get("quote"), "url": url} for m in row.get("messages") or [] if message_words(m)]
+    if not msgs:
+        return None
+    last = max(int(m.get("t") or 0) for m in row["messages"])
+    return {"id": row["id"], "kind": row.get("kind") or "chat", "title": row.get("title") or "Chat", "url": url,
+            "time": iso_time(last), "unread": max(int(row.get("unread") or 0), len(msgs)), "last": str(last),
+            "messages": msgs}
+
+
+def chat_row(row):
+    """A chat in the list to choose from."""
+    return {"id": row["id"], "kind": row.get("kind") or "chat", "title": row.get("title") or "Chat",
+            "time": iso_time(row.get("t")), "said": row.get("said") or "", "by": row.get("by") or "",
+            "mine": bool(row.get("mine")), "unread": bool(row.get("unread"))}
+
+
+def thread_messages(messages):
+    """A chat's messages as they're shown for choosing, oldest first, yours too:
+    {"id", "from", "mine", "time", "text", "quote", "pictures": [{"w", "h"}], "files": [{"name", "type"}]}"""
+    out = []
+    for m in messages:
+        picture, file = m.get("picture"), m.get("file")
+        if not (m.get("text") or picture or file):
+            continue
+        out.append({"id": m["id"], "from": m.get("from") or "", "mine": bool(m.get("mine")),
+                    "time": iso_time(m.get("t")), "text": m.get("text") or "", "quote": m.get("quote"),
+                    "pictures": [{"w": int(picture.get("w") or 0), "h": int(picture.get("h") or 0)}] if picture else [],
+                    "files": [{"name": file.get("name") or "document", "type": file.get("type") or ""}] if file else []})
+    return out
+
+
+def safe_name(name):
+    name = re.sub(r"[^\w.\- ]", "_", name or "").strip(" .")
+    return name[-90:] or "document"
+
+
+WHY = {"big": "it's too big", "once": "it can only be viewed once, on your phone",
+       "gone": "it isn't there any more", "failed": "WhatsApp didn't give it"}
+
+
+# --------------------------------------------------------------------------- WhatsApp Web in Chrome
+
+class WhatsApp:
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.page = None
+        self.guard = {}
+
+    async def start(self):
+        await self.ctx.add_init_script(init_js())
+        self.page = await self.ctx.new_page()
+        try:
+            await self.page.goto(URL, wait_until="domcontentloaded", timeout=orders.PAGE_WAIT)
+        except Exception as e:      # noqa: BLE001
+            raise Problem("WhatsApp couldn't be reached. Check the internet connection") from e
+
+    async def ask(self, js, arg=None):
+        return await self.page.evaluate(js, arg)
+
+    async def state(self):
+        try:
+            return await self.ask("() => (window.__ideas ? window.__ideas.state() : null)") or {}
+        except Exception:           # noqa: BLE001 — the page is loading
+            return {}
+
+    async def ready(self, wait=READY_WAIT):
+        """Wait until WhatsApp is connected and has what arrived while it was closed.  NotLinked when it
+        asks for its code to be scanned."""
+        deadline, since, st = time.time() + wait, None, {}
+        while time.time() < deadline:
+            st = await self.state()
+            if st.get("qr") or st.get("state") in UNPAIRED:
+                raise NotLinked()
+            if st.get("state") == "CONNECTED":
+                since = since or time.time()
+                on = time.time() - since
+                if (st.get("synced") or on > SETTLE / 2) and (st.get("offline") or on > SETTLE) and on > 1.5:
+                    self.guard = await self.ask("() => window.__ideas.guard(true)")
+                    return st
+            else:
+                since = None
+            await asyncio.sleep(0.4)
+        raise Problem("WhatsApp didn't connect" + (f" ({st['state'].lower()})" if st.get("state") else "") +
+                      ". Try again in a minute")
+
+    async def file(self, chat, mid, limit):
+        """(bytes, "") of a message's picture or document, or (None, why)."""
+        try:
+            info = await self.ask("([c, m, l]) => window.__ideas.media(c, m, l)", [chat, mid, limit])
+        except Exception:           # noqa: BLE001
+            info = {"error": "failed"}
+        if not info.get("key"):
+            return None, WHY.get(info.get("error"), WHY["failed"])
+        data = bytearray()
+        try:
+            for at in range(0, int(info["size"]), CHUNK):
+                part = await self.ask("([k, a, n]) => window.__ideas.chunk(k, a, n)", [info["key"], at, CHUNK])
+                data += base64.b64decode(part or "")
+        finally:
+            with contextlib.suppress(Exception):
+                await self.ask("(k) => window.__ideas.drop(k)", info["key"])
+        if len(data) != int(info["size"]) or not data:
+            return None, WHY["failed"]
+        return bytes(data), ""
+
+
+async def fetch_unread(ctx):
+    w = WhatsApp(ctx)
+    await w.start()
+    await w.ready()
+    rows = await w.ask("([n, k]) => window.__ideas.unread(n, k)", [MAX_CHATS, PAGE_SIZE])
+    chats = [c for c in map(chat_entry, rows or []) if c]
+    chats.sort(key=lambda c: c["time"], reverse=True)
+    refused = await w.ask("() => window.__ideas.refused.slice()")
+    return chats, {"placed": len(w.guard.get("placed") or ()), "missing": w.guard.get("missing") or [],
+                   "refused": sorted(set(refused or ()))}
+
+
+class Reader:
+    """What --serve answers with: your recent chats, a chat's messages, their pictures.  Reads only."""
+
+    def __init__(self, ctx):
+        self.wa = WhatsApp(ctx)
+        self.rows = {}              # the chats that were listed: nothing else is ever asked for
+        self.threads = {}           # chat id -> its messages as last read (as the page gave them)
+        self.cache = os.path.join(orders.CACHE, "whatsapp-media")
+
+    async def start(self):
+        await self.wa.start()
+        await self.wa.ready()
+        os.makedirs(self.cache, mode=0o700, exist_ok=True)
+        for name in os.listdir(self.cache):         # pictures looked at on the phone: a day is plenty
+            with contextlib.suppress(OSError):
+                if time.time() - os.path.getmtime(os.path.join(self.cache, name)) > 86400:
+                    os.remove(os.path.join(self.cache, name))
+
+    async def chats(self):
+        rows = await self.wa.ask("(n) => window.__ideas.chats(n)", RECENT_CHATS) or []
+        self.rows = {r["id"]: r for r in rows}
+        return {"chats": [chat_row(r) for r in rows]}
+
+    async def messages(self, chat):
+        if chat not in self.rows:           # this reader was opened after the chats were listed
+            await self.chats()
+        if chat not in self.rows:
+            raise Problem("That chat isn't in the list any more. Close this and open it again")
+        res = await self.wa.ask("([c, n]) => window.__ideas.thread(c, n)", [chat, THREAD_SIZE])
+        if not res:
+            raise Problem("That chat isn't in the list any more. Close this and open it again")
+        self.threads[chat] = res["messages"]
+        return {"chat": chat, "title": res.get("title") or "Chat", "kind": res.get("kind") or "chat",
+                "messages": thread_messages(res["messages"])}
+
+    async def _find(self, chat, mid):
+        if chat not in self.threads:
+            await self.messages(chat)
+        m = next((m for m in self.threads.get(chat) or () if m["id"] == str(mid)), None)
+        if not m:
+            raise Problem("That message isn't there any more. Close this and open the chat again")
+        return m
+
+    async def _picture(self, chat, m):
+        """(bytes, extension, content type) of a message's picture, or None."""
+        data, _ = await self.wa.file(chat, m["id"], MEDIA_LIMIT)
+        kind = next(((ext, ctype) for magic, ext, ctype in MEDIA_KINDS if (data or b"").startswith(magic)), None)
+        return (data, *kind) if kind else None
+
+    async def picture(self, chat, mid, n):
+        """One picture, kept in a file for the phone to be shown: {"path", "type"}."""
+        m = await self._find(chat, mid)
+        if n != 0 or not m.get("picture"):
+            raise Problem("No such picture")
+        stem = os.path.join(self.cache, hashlib.sha256(f"{chat} {m['id']}".encode()).hexdigest()[:32])
+        for _, ext, ctype in MEDIA_KINDS:
+            if os.path.exists(f"{stem}.{ext}"):
+                return {"path": f"{stem}.{ext}", "type": ctype}
+        got = await self._picture(chat, m)
+        if not got:
+            raise Problem("That picture couldn't be read")
+        data, ext, ctype = got
+        _write_private(f"{stem}.{ext}", data)
+        return {"path": f"{stem}.{ext}", "type": ctype}
+
+    async def take(self, chat, ids, into):
+        """The messages you chose, their pictures and documents saved in `into` for an agent to open
+        ("saved": the pictures' file names; one that couldn't be read is counted in "missed".  A document
+        that was fetched has "saved": its file's name; one that wasn't has "why")."""
+        if not os.path.isdir(into):
+            raise Problem("Nowhere to keep the pictures")
+        wanted = list(dict.fromkeys(str(i) for i in ids))
+        for i in wanted:
+            await self._find(chat, i)
+        chosen = [m for m in self.threads[chat] if m["id"] in set(wanted)]      # in the order of the chat
+        shown = {m["id"]: m for m in thread_messages(chosen)}
+        out, fetched = [], 0
+        for m in chosen:
+            if m["id"] not in shown:
+                continue
+            stamp = lambda: f"whatsapp-{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(3).hex()}"     # noqa: E731
+            saved, files = [], []
+            if m.get("picture"):
+                got = await self._picture(chat, m)
+                if got:
+                    saved.append(f"{stamp()}.{got[1]}")
+                    _write_private(os.path.join(into, saved[-1]), got[0])
+            if m.get("file"):
+                doc = {"name": m["file"].get("name") or "document", "type": m["file"].get("type") or ""}
+                if fetched < DOCS_AT_ONCE:
+                    data, why = await self.wa.file(chat, m["id"], DOC_LIMIT)
+                else:
+                    data, why = None, f"only {DOCS_AT_ONCE} documents are fetched at a time"
+                if data:
+                    fetched += 1
+                    doc["saved"] = f"{stamp()}-{safe_name(doc['name'])}"
+                    _write_private(os.path.join(into, doc["saved"]), data)
+                else:
+                    doc["why"] = why
+                files.append(doc)
+            out.append({**{k: v for k, v in shown[m["id"]].items() if k != "pictures"}, "files": files,
+                        "saved": saved, "missed": (1 if m.get("picture") else 0) - len(saved)})
+        return {"chat": chat, "messages": out}
+
+    async def answer(self, q):
+        do = q.get("do")
+        if do == "chats":
+            return await self.chats()
+        if do == "messages":
+            return await self.messages(str(q.get("chat") or ""))
+        if do == "picture":
+            try:
+                n = int(q.get("i") or 0)
+            except (TypeError, ValueError):
+                n = -1
+            return await self.picture(str(q.get("chat") or ""), q.get("id"), n)
+        if do == "take":
+            return await self.take(str(q.get("chat") or ""), list(q.get("ids") or ())[:THREAD_SIZE],
+                                   str(q.get("into") or ""))
+        raise Problem("Unknown question")
+
+
+def _write_private(path, data):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+
+# --------------------------------------------------------------------------- the Chrome it runs in
+
+def has_profile():
+    """Has this computer ever been linked?  (Whether it still is, only WhatsApp can say.)"""
+    return os.path.isdir(os.path.join(PROFILE, "Default", "Local Storage"))
+
+
+@contextlib.contextmanager
+def profile_lock(timeout=240):
+    """One Chrome at a time in PROFILE: fetching, the phone's reader and linking share it."""
+    os.makedirs(os.path.dirname(PROFILE), exist_ok=True)
+    with open(PROFILE + ".lock", "w") as f:
+        deadline = time.time() + timeout
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.time() > deadline:
+                    raise Problem("WhatsApp is busy in another fetch. Try again in a minute")
+                time.sleep(1)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+@contextlib.asynccontextmanager
+async def chrome(must_exist=True):
+    """Chrome with no window in PROFILE, as a Playwright context.  It's closed the way Chrome closes, so
+    what WhatsApp wrote down (its keys move on with every message) is kept."""
+    from playwright.async_api import async_playwright
+    if must_exist and not has_profile():
+        raise NotLinked()
+    os.makedirs(PROFILE, mode=0o700, exist_ok=True)
+    os.chmod(PROFILE, 0o700)
+    proc, port = orders.start_chrome(orders.chrome_binary(""), show=False, profile=PROFILE)
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+            try:
+                yield browser.contexts[0]
+            finally:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(browser.close(), 10)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+async def fetch_all():
+    with profile_lock():
+        async with chrome() as ctx:
+            chats, guard = await fetch_unread(ctx)
+    return {"ok": True, "chats": chats, "guard": guard,
+            "fetched": dt.datetime.now().astimezone().isoformat(timespec="seconds")}
+
+
+def say(out):
+    sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+async def _stdin_lines():
+    loop = asyncio.get_running_loop()
+    lines = asyncio.StreamReader(limit=1 << 20)
+    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(lines), sys.stdin)
+    return lines
+
+
+async def link(wait=LINK_WAIT):
+    """--link: offer WhatsApp Web's code until it's scanned, then let your chats come over."""
+    lines = await _stdin_lines()
+    closed = asyncio.ensure_future(lines.read())           # ends when whoever asked goes away
+    with profile_lock(timeout=30):
+        async with chrome(must_exist=False) as ctx:
+            w = WhatsApp(ctx)
+            await w.start()
+            deadline, shown, loaded = time.time() + wait, None, time.time()
+            while True:
+                if closed.done():
+                    return
+                if time.time() > deadline:
+                    say({"linked": False, "error": "The code wasn't scanned in time. Press Link to try again."})
+                    return
+                st = await w.state()
+                if st.get("state") == "CONNECTED":
+                    break
+                if st.get("qr") and st["qr"] != shown:
+                    shown = st["qr"]
+                    say({"qr": shown})
+                elif st.get("state") == "UNPAIRED_IDLE" or (not st.get("qr") and not st.get("state")
+                                                           and time.time() - loaded > 45):
+                    loaded = time.time()            # the code ran out (or the page never came up): a new one
+                    with contextlib.suppress(Exception):
+                        await w.page.reload(wait_until="domcontentloaded", timeout=orders.PAGE_WAIT)
+                await asyncio.sleep(0.5)
+            say({"linking": True})
+            # Linked.  Your chats come over from the phone now; leaving before they have would lose them.
+            until, count, steady = time.time() + FIRST_SYNC, -1, time.time()
+            while time.time() < until and not closed.done():
+                st = await w.state()
+                if st.get("chats") != count:
+                    count, steady = st.get("chats"), time.time()
+                if count and (st.get("synced") or time.time() - steady > 12) and time.time() - steady > 4:
+                    break
+                await asyncio.sleep(0.5)
+            with contextlib.suppress(Exception):
+                await w.ask("() => window.__ideas.guard(true)")
+            say({"linked": True, "name": st.get("name") or "", "chats": count})
+
+
+async def serve():
+    """--serve: answer questions until nothing has been asked for IDLE seconds, or stdin closes.
+    The questions and answers are ideas_teams.serve's."""
+    lines = await _stdin_lines()
+    with profile_lock(timeout=60):
+        async with chrome() as ctx:
+            reader = Reader(ctx)
+            try:
+                await reader.start()
+            except Problem as e:
+                say({"ready": False, "error": str(e)})
+                return
+            say({"ready": True})
+            while True:
+                try:
+                    line = await asyncio.wait_for(lines.readline(), IDLE)
+                except asyncio.TimeoutError:
+                    break
+                if not line:
+                    break
+                try:
+                    q = json.loads(line)
+                    n = q.get("n")
+                except (ValueError, AttributeError):
+                    continue
+                try:
+                    say({"n": n, "ok": True, **(await reader.answer(q))})
+                except Problem as e:
+                    say({"n": n, "ok": False, "error": str(e)})
+                except Exception as e:      # noqa: BLE001 — one question going wrong doesn't end the rest
+                    say({"n": n, "ok": False, "error": f"WhatsApp: {e}"[:300]})
+
+
+async def unlink():
+    """--unlink: sign this linked device out (so it leaves Linked Devices on your phone) and forget it."""
+    out = False
+    if has_profile():
+        with profile_lock(timeout=30):
+            with contextlib.suppress(Exception):
+                async with chrome() as ctx:
+                    w = WhatsApp(ctx)
+                    await w.start()
+                    await w.ready(wait=40)
+                    out = bool(await w.ask("() => window.__ideas.logout()"))
+                    await asyncio.sleep(3)
+            for _ in range(8):              # Chrome writes a last thing or two after it has gone
+                shutil.rmtree(PROFILE, ignore_errors=True)
+                await asyncio.sleep(0.5)
+                if not os.path.exists(PROFILE):
+                    break
+    shutil.rmtree(os.path.join(orders.CACHE, "whatsapp-media"), ignore_errors=True)
+    return {"ok": True, "signed_out": out}
+
+
+async def probe():
+    with profile_lock(timeout=30):
+        async with chrome() as ctx:
+            w = WhatsApp(ctx)
+            await w.start()
+            await w.ready()
+            return {"ok": True, **(await w.ask("() => window.__ideas.probe()"))}
+
+
+# --------------------------------------------------------------------------- called by the app
+
+def _args(*more):
+    return [orders.ensure_runtime(), "-I", os.path.abspath(__file__), *more]
+
+
+def run(timeout=240):
+    """Fetch in the runtime's Python (ideas_orders.ensure_runtime) and return the result.
+    {"ok": false, "error", "link": true} means: it has to be linked first (start_link)."""
+    if not has_profile():
+        return {"ok": False, "error": NOT_LINKED, "link": True}
+    return orders.run_child(_args(), timeout, "Reading WhatsApp failed")
+
+
+def start_link():
+    """Start --link; its stdout gives the lines described at the top.  Close its stdin to end it."""
+    p = subprocess.Popen(_args("--link"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         text=True, start_new_session=True)
+    orders.CHILDREN.add(p)
+    return p
+
+
+def run_unlink(timeout=90):
+    return orders.run_child(_args("--unlink"), timeout, "Unlinking WhatsApp failed")
+
+
+def main():
+    mode = next((a for a in sys.argv[1:] if a in ("--link", "--serve", "--unlink", "--probe")), "")
+    try:
+        if mode == "--link":
+            asyncio.run(link())
+            return
+        if mode == "--serve":
+            asyncio.run(serve())
+            return
+        out = asyncio.run(unlink() if mode == "--unlink" else probe() if mode == "--probe" else fetch_all())
+    except NotLinked as e:
+        out = {"ready": False, "linked": False, "ok": False, "error": str(e), "link": True}
+    except Problem as e:
+        out = {"ready": False, "linked": False, "ok": False, "error": str(e)}
+    except Exception as e:          # noqa: BLE001 — always one line of JSON for whoever asked
+        out = {"ready": False, "linked": False, "ok": False, "error": f"WhatsApp: {e}"[:300]}
+    say(out)
+
+
+if __name__ == "__main__":
+    main()

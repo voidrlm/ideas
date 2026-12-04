@@ -28,8 +28,8 @@ import ideas_track as track  # noqa: E402
 WALLET_OPEN_SECONDS = 15 * 60       # how long the Wallet stays open on a phone after its password
 MAX_IMAGE = 190 * 1024              # an image sent from the phone (it shrinks it first)
 GIT_FRESH = 15           # seconds a look at a folder's git is good for
-FETCHED = ("canvas", "teams", "icloud")
-FETCH_NAMES = {"canvas": "Canvas", "teams": "Teams", "icloud": "iCloud Reminders", "orders": "your orders",
+FETCHED = ("canvas", "teams", "whatsapp", "icloud")
+FETCH_NAMES = {"canvas": "Canvas", "teams": "Teams", "whatsapp": "WhatsApp", "icloud": "iCloud Reminders", "orders": "your orders",
                "packages": "your packages"}
 
 
@@ -163,9 +163,10 @@ class App:
             d.update(course=it.get("course") or "", what=it.get("canvas_kind") or "", fetched=True)
         if it.get("icloud_id"):
             d.update(fetched=True)
-        if it.get("teams_chat"):
-            d.update(fetched=True, unread=it.get("unread") or 0, when=it.get("teams_time") or "",
-                     what=it.get("teams_kind") or "", chat=it.get("teams_chat") or "",
+        chat = core.chat_kind(it)                # an unread Teams or WhatsApp chat
+        if chat:
+            d.update(fetched=True, unread=it.get("unread") or 0, when=core.chat_time(it) or "", via=chat,
+                     what=it.get(f"{chat}_kind") or "", chat=it.get(f"{chat}_chat") or "",
                      messages=[{"from": m.get("from") or "", "time": m.get("time") or "", "text": m.get("text") or "",
                                 "quote": m.get("quote") or ""} for m in core.chat_messages(it)[-40:]])
         return d
@@ -631,12 +632,13 @@ class App:
                 n = len(res.get("todos") or [])
                 return (f"{plural(len(out['added']), 'new to-do')} from Canvas" if out["added"] else
                         f"{plural(n, 'to-do')} pending in Canvas" if n else "Nothing pending in Canvas")
-            if kind == "teams":
-                out = s.sync_teams(res.get("chats") or [])
+            if kind in core.CHAT_KINDS:
+                out = (s.sync_teams if kind == "teams" else s.sync_whatsapp)(res.get("chats") or [])
                 new = len(out["added"]) + len(out["reopened"])
-                n = sum(1 for it in s.items if it.get("teams_chat") and not it["done"])
-                return (f"{plural(new, 'chat')} with new messages in Teams" if new else
-                        f"{plural(n, 'unread chat')} in Teams" if n else "No unread chats in Teams")
+                n = sum(1 for it in s.items if it.get(f"{kind}_chat") and not it["done"])
+                name = FETCH_NAMES[kind]
+                return (f"{plural(new, 'chat')} with new messages in {name}" if new else
+                        f"{plural(n, 'unread chat')} in {name}" if n else f"No unread chats in {name}")
             out = s.sync_icloud(res.get("reminders") or [], res.get("lists") or ())
             n = len(res.get("reminders") or [])
             return (f"{plural(len(out['added']), 'new reminder')} from iCloud" if out["added"] else
@@ -710,7 +712,7 @@ class App:
 # --------------------------------------------------------------------------- reading the outside world
 
 def read_here(kind, account=None):
-    """What the app's own Fetch buttons read: the stores' orders, Canvas, Teams or iCloud Reminders."""
+    """What the app's own Fetch buttons read: the stores' orders, Canvas, Teams, WhatsApp or iCloud Reminders."""
     if kind == "orders":
         import ideas_orders as orders
         return orders.run()
@@ -720,6 +722,9 @@ def read_here(kind, account=None):
     if kind == "teams":
         import ideas_teams as teams
         return teams.run(account=account)
+    if kind == "whatsapp":
+        import ideas_whatsapp as whatsapp
+        return whatsapp.run()
     import ideas_icloud as icloud
     return icloud.run()
 
