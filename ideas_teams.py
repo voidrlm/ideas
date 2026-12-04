@@ -1,4 +1,4 @@
-"""List your unread Microsoft Teams messages without marking anything as read.
+"""List your unread Microsoft Teams messages without marking anything as read, and send a reply you wrote.
 
 Run as a script in the same Python as ideas_orders (its runtime, with Playwright) and prints one JSON
 object.  No GTK in here.
@@ -17,12 +17,18 @@ Why nothing is marked as read.  A chat becomes read when a client moves its "con
     service and Teams' token exchange) is refused, websockets, service workers and shared workers
     are off, and the page is told it is hidden, which is when Teams leaves chats unread.
 
+The one thing it writes.  A reply: words you typed, to a chat that's in your list.  That one request (a
+POST of the message to that chat, and no other) is let through once, while it's being made; the rule
+that refuses everything else stays as it is, and the chat's "read up to here" is never moved.
+
 Output: {"ok": true, "chats": [chat, ...]} | {"ok": false, "error": "..."}
 chat:    {"id", "kind", "title", "url", "time", "unread", "messages": [message, ...]}   newest chat first
          kind: chat | meeting | channel
 message: {"id", "from", "time", "text", "quote": {"from", "text"} | null, "url"}       oldest first
 
     ~/.local/share/ideas/orders-runtime/bin/python ideas_teams.py [--chats] [--show]
+
+--send reads {"chat", "text"} from stdin and sends that reply.
 
 --serve keeps the same read-only Chrome open for a while and answers questions, a line of JSON each, for
 choosing messages on the phone: your recent chats, a chat's latest messages (yours too, with their
@@ -67,6 +73,7 @@ READ_ONLY = ("GET", "HEAD", "OPTIONS")
 
 RENEW_WAIT = 75          # seconds for Teams to renew its token
 SIGNIN_GRACE = 6         # seconds on Microsoft's sign-in page before it counts as signed out
+REPLY_MAX = 4000         # characters in a reply
 PAGE_SIZE = 50           # newest messages read per unread conversation
 MAX_CHATS = 60
 
@@ -422,6 +429,30 @@ GET_JS = r"""async ({token, urls}) => Promise.all(urls.map(async url => {
 }))"""
 
 
+# In the blank page: the one message you wrote, to the one chat it's for.
+SEND_JS = r"""async ({token, url, body}) => {
+  const r = await fetch(url, {method: 'POST', body: JSON.stringify(body),
+                              headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'}});
+  let data = null;
+  try { data = await r.json(); } catch (e) {}
+  return {status: r.status, data};
+}"""
+
+
+def reply_text(text):
+    text = str(text or "").replace("\r\n", "\n").strip()
+    if not text:
+        raise Problem("Write something first")
+    if len(text) > REPLY_MAX:
+        raise Problem(f"That's too long for one message ({REPLY_MAX} characters at most)")
+    return text
+
+
+def reply_html(text):
+    """Your words as Teams keeps a message: a paragraph a line, nothing in them read as markup."""
+    return "".join(f"<p>{html.escape(line, quote=False) or '&nbsp;'}</p>" for line in text.split("\n"))
+
+
 def is_teams_host(host):
     return bool(host) and (host in TEAMS_HOSTS or host.endswith(".teams.microsoft.com"))
 
@@ -449,6 +480,7 @@ class Teams:
         self.account = account          # the Microsoft account to pick if Microsoft asks
         self.page = None
         self.refused = []
+        self.sending = None             # the one address a reply is being posted to right now
 
     async def start(self):
         await self.ctx.route("**/*", self._route)
@@ -462,6 +494,9 @@ class Teams:
         if is_teams_host(u.hostname) and u.path == BLANK_PATH:
             await route.fulfill(status=200, content_type="text/html", body="<!doctype html><title>Ideas</title>")
         elif write_allowed(req.method, req.url):
+            await route.continue_()
+        elif req.method == "POST" and self.sending and req.url == self.sending:
+            self.sending = None         # your reply, once
             await route.continue_()
         else:
             self.refused.append(f"{req.method} {u.hostname}{u.path[:70]}")
@@ -511,6 +546,18 @@ class Teams:
 
     async def get(self, token, urls):
         return await self.page.evaluate(GET_JS, {"token": token, "urls": urls})
+
+    async def post_message(self, token, path, body):
+        """Post one message to one chat (path: that chat's messages).  Nothing else can be posted."""
+        here = urllib.parse.urlsplit(self.page.url)
+        if not is_teams_host(here.hostname) or not re.fullmatch(r"/api/chatsvc/[a-z]+/v1/users/ME/conversations/[^/]+/messages", path):
+            raise Problem("Teams isn't ready to send. Try again")
+        url = f"{here.scheme}://{here.netloc}{path}"
+        self.sending = url
+        try:
+            return await self.page.evaluate(SEND_JS, {"token": token, "url": url, "body": body})
+        finally:
+            self.sending = None
 
 
 async def fetch_unread(ctx, chats_only=False, account=None):
@@ -622,6 +669,34 @@ class Reader:
         spoke = [sender_id(m) for m in reversed(raw)]
         return {"chat": chat, "title": chat_title(conv, self.me, self.names, spoke) or "Chat",
                 "kind": conversation_kind(conv), "messages": self.threads[chat]}
+
+    async def send(self, chat, text, nonce=""):
+        """Send a reply you wrote to one of your chats: {"sent": True, "time"}.  The chat isn't marked as
+        read.  nonce: the same one for the same reply, so one sent twice arrives once."""
+        text = reply_text(text)
+        if chat not in self.convs:
+            await self.chats()
+        conv = self.convs.get(chat)
+        if not conv:
+            raise Problem("That chat isn't in the list any more. Close this and open it again")
+        if conversation_kind(conv) == "channel":
+            raise Problem("A channel's posts are answered in their own thread: open this one in Teams.")
+        seed = hashlib.sha256(f"{chat} {nonce}".encode()).digest() if nonce else os.urandom(8)
+        body = {"content": reply_html(text), "messagetype": "RichText/Html", "contenttype": "text",
+                "clientmessageid": str(int.from_bytes(seed[:8], "big") >> 2),
+                "imdisplayname": str(token_claims(self.token).get("name") or "")}
+        try:
+            res = await self.teams.post_message(
+                self.token, f"{self.base}/{urllib.parse.quote(chat, safe='')}/messages", body)
+        except Problem:
+            raise
+        except Exception as e:      # noqa: BLE001
+            raise Problem("Teams didn't answer. Look in Teams before you send it again.") from e
+        if res.get("status") in (401, 403):
+            raise Problem("Teams refused the sign-in. Open Teams in Chrome once, then try again. Nothing was sent.")
+        if res.get("status") not in (200, 201):
+            raise Problem(f"Teams didn't take it (it answered {res.get('status')}). Nothing was sent.")
+        return {"sent": True, "time": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
 
     async def _picture(self, url):
         """(bytes, extension, content type) of one of a chat's pictures, or None."""
@@ -800,6 +875,8 @@ class Reader:
         if do == "take":
             return await self.take(str(q.get("chat") or ""), list(q.get("ids") or ())[:THREAD_SIZE],
                                    str(q.get("into") or ""))
+        if do == "send":
+            return await self.send(str(q.get("chat") or ""), q.get("text"), str(q.get("nonce") or ""))
         raise Problem("Unknown question")
 
 
@@ -813,7 +890,7 @@ async def serve(account=None):
     """--serve: answer questions until nothing has been asked for IDLE seconds, or stdin closes.
 
     In, a line each:  {"n": 1, "do": "chats"} | {"do": "messages", "chat"} | {"do": "picture", "chat", "id", "i"}
-                      | {"do": "take", "chat", "ids": [...], "into": folder}
+                      | {"do": "take", "chat", "ids": [...], "into": folder} | {"do": "send", "chat", "text"}
     Out, a line each: {"n": 1, "ok": true, ...} | {"n": 1, "ok": false, "error"}
     The first line out is {"ready": true}, or {"ready": false, "error"} and that's the end.
     """
@@ -876,6 +953,37 @@ async def serve(account=None):
                     proc.kill()
 
 
+async def send_once(account=None):
+    """--send: {"chat", "text"} on stdin; that reply, sent."""
+    from playwright.async_api import async_playwright
+    try:
+        q = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        q = {}
+    text = reply_text(q.get("text"))
+    with profile_lock(timeout=120):
+        root, prof = orders.pick_profile(COOKIE_DOMAINS, "No Chrome profile found. Sign in to Teams in "
+                                                         "Google Chrome first.")
+        orders.prepare_profile(root, prof, PROFILE)
+        proc, port = orders.start_chrome(orders.chrome_binary(root), show=False, profile=PROFILE,
+                                         extra=["--disable-shared-workers"])
+        try:
+            async with async_playwright() as p:
+                browser = await p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+                reader = Reader(browser.contexts[0], account)
+                await reader.start()
+                out = await reader.send(str(q.get("chat") or ""), text)
+                with contextlib.suppress(Exception):
+                    await browser.close()
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+    return {"ok": True, **out}
+
+
 @contextlib.contextmanager
 def profile_lock(timeout=240):
     """One Chrome at a time in PROFILE: fetching chats and ideas_presence's sign-in share it."""
@@ -934,6 +1042,12 @@ def run(account=None, timeout=180, chats_only=False):
     return orders.run_child(args, timeout, "Reading Teams failed")
 
 
+def run_send(chat, text, account=None, timeout=150):
+    """Send a reply (see Reader.send): {"ok": true, "sent": true, "time"} | {"ok": false, "error"}."""
+    args = [orders.ensure_runtime(), "-I", os.path.abspath(__file__), "--send"] + ([f"--account={account}"] if account else [])
+    return orders.run_child(args, timeout, "Sending to Teams failed", said=json.dumps({"chat": chat, "text": text}))
+
+
 def main():
     account = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--account=")), None)
     if "--serve" in sys.argv:
@@ -945,7 +1059,8 @@ def main():
             print(json.dumps({"ready": False, "error": f"Teams: {e}"[:300]}), flush=True)
         return
     try:
-        out = asyncio.run(fetch_all(show="--show" in sys.argv, chats_only="--chats" in sys.argv, account=account))
+        out = asyncio.run(send_once(account) if "--send" in sys.argv else
+                          fetch_all(show="--show" in sys.argv, chats_only="--chats" in sys.argv, account=account))
     except orders.NeedAccount as e:
         out = {"ok": False, "error": str(e), "accounts": e.accounts}
     except Problem as e:
