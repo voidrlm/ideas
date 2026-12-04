@@ -167,6 +167,7 @@ class App:
         if chat:
             d.update(fetched=True, unread=it.get("unread") or 0, when=core.chat_time(it) or "", via=chat,
                      what=it.get(f"{chat}_kind") or "", chat=it.get(f"{chat}_chat") or "",
+                     account=it.get("whatsapp_account") or ("main" if chat == "whatsapp" else ""),
                      messages=[{"from": m.get("from") or "", "time": m.get("time") or "", "text": m.get("text") or "",
                                 "quote": m.get("quote") or ""} for m in core.chat_messages(it)[-40:]])
         return d
@@ -256,6 +257,15 @@ class App:
                     out["git"] = {"busy": key in self.busy, "note": note, "repos": [
                         {"name": st["name"], "branch": st["branch"] or "", "ahead": st["ahead"], "count": len(st["files"]),
                          "files": [[code, path] for code, path in st["files"][:30]]} for st in repos or ()]}
+            if kind == "whatsapp":          # your accounts: their chats are shown together or one at a time
+                import ideas_whatsapp as whatsapp
+                counts = {}
+                for it in mine:
+                    if it.get("whatsapp_chat") and not it["done"]:
+                        key = it.get("whatsapp_account") or "main"
+                        counts[key] = counts.get(key, 0) + 1
+                out["accounts"] = [{"id": a.id, "name": a.name, "count": counts.get(a.id, 0)}
+                                   for a in whatsapp.accounts(s.settings)]
             fetch = {"shopping": "orders"}.get(kind, kind if kind in FETCHED else "")
             if fetch:
                 note, when = self.notes.get(fetch, ("", 0))
@@ -633,12 +643,19 @@ class App:
                 return (f"{plural(len(out['added']), 'new to-do')} from Canvas" if out["added"] else
                         f"{plural(n, 'to-do')} pending in Canvas" if n else "Nothing pending in Canvas")
             if kind in core.CHAT_KINDS:
-                out = (s.sync_teams if kind == "teams" else s.sync_whatsapp)(res.get("chats") or [])
+                missed = ""
+                if kind == "teams":
+                    out = s.sync_teams(res.get("chats") or [])
+                else:                       # an account that couldn't be read keeps its chats, and is named
+                    read = [r for r in res.get("read") or () if isinstance(r, dict)]
+                    out = s.sync_whatsapp(res.get("chats") or [], unread_in=[r["id"] for r in read if r.get("ok")])
+                    missed = " ".join(str(r.get("error") or f"{r.get('name')} couldn't be read") for r in read if not r.get("ok"))
                 new = len(out["added"]) + len(out["reopened"])
                 n = sum(1 for it in s.items if it.get(f"{kind}_chat") and not it["done"])
                 name = FETCH_NAMES[kind]
-                return (f"{plural(new, 'chat')} with new messages in {name}" if new else
+                said = (f"{plural(new, 'chat')} with new messages in {name}" if new else
                         f"{plural(n, 'unread chat')} in {name}" if n else f"No unread chats in {name}")
+                return f"{said}. {missed}" if missed else said
             out = s.sync_icloud(res.get("reminders") or [], res.get("lists") or ())
             n = len(res.get("reminders") or [])
             return (f"{plural(len(out['added']), 'new reminder')} from iCloud" if out["added"] else

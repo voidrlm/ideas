@@ -63,11 +63,14 @@ ITEM_DEFAULTS = {
     "teams_time": None,       # when the newest of them arrived, local time (YYYY-MM-DDTHH:MM)
     "teams_messages": [],     # those messages, oldest first: {"from", "time" (local), "text", "quote"}
     # The same for an unread WhatsApp chat (ideas_whatsapp); `unread` is shared:
-    "whatsapp_chat": None,    # the chat's id in WhatsApp
+    "whatsapp_chat": None,    # "<account>|<the chat's id in WhatsApp>" (ideas_whatsapp.join_id)
+    "whatsapp_account": "",   # which of your WhatsApp accounts it's in (an id in the setting whatsapp_accounts)
     "whatsapp_last": "",      # when its newest unread message arrived, in seconds (a newer one reopens it)
     "whatsapp_kind": "",      # chat or group
     "whatsapp_time": None,
     "whatsapp_messages": [],
+    "chat_reply": None,       # what you last answered from Ideas, Teams or WhatsApp: {"text", "time" (local)},
+                              # until something newer arrives in that chat
     # Filled for a reminder fetched from iCloud Reminders (ideas_icloud); `due` as for Canvas, or a whole day:
     "icloud_id": None,        # the reminder's iCloud record name, the same on every fetch
     "icloud_list": "",        # the iCloud list it's in
@@ -904,18 +907,43 @@ class Store:
         return self._sync_chats("teams", "teams", chats, "Teams chat",
                                 lambda c: {"teams_kind": c.get("kind") or "chat"})
 
-    def sync_whatsapp(self, chats):
-        """Bring the WhatsApp list in line with your unread chats (ideas_whatsapp.run).  See _sync_chats."""
+    def sync_whatsapp(self, chats, unread_in=None):
+        """Bring the WhatsApp list in line with your unread chats (ideas_whatsapp.run).  See _sync_chats.
+        unread_in: the ids of the accounts that were read just now (None: whatever the chats are from).
+        The chats of an account that couldn't be read this time stay as they are."""
+        for it in self.items:           # from before there were accounts: the first one's
+            if it.get("whatsapp_chat") and "|" not in it["whatsapp_chat"]:
+                it["whatsapp_chat"] = "main|" + it["whatsapp_chat"]
+            if it.get("whatsapp_chat") and not it.get("whatsapp_account"):
+                it["whatsapp_account"] = it["whatsapp_chat"].split("|", 1)[0]
+        keep = None if unread_in is None else (lambda it: it.get("whatsapp_account") not in unread_in)
         return self._sync_chats("whatsapp", "whatsapp", chats, "WhatsApp chat",
-                                lambda c: {"whatsapp_kind": c.get("kind") or "chat"})
+                                lambda c: {"whatsapp_kind": c.get("kind") or "chat",
+                                           "whatsapp_account": c.get("account") or str(c["id"]).split("|", 1)[0]},
+                                keep=keep)
 
-    def _sync_chats(self, kind, prefix, chats, untitled, extra=None, notify=True):
+    def forget_whatsapp_account(self, account):
+        """An account was removed from Ideas: its unread chats leave the list."""
+        before = len(self.items)
+        self.items = [it for it in self.items if not (it.get("whatsapp_chat") and it.get("whatsapp_account") == account)]
+        if len(self.items) != before:
+            self.changed()
+
+    def set_chat_reply(self, item_id, text):
+        """Remember what you answered a Teams or WhatsApp chat from Ideas (shown under its messages)."""
+        it = self.get_item(item_id)
+        if it and chat_kind(it):
+            it["chat_reply"] = {"text": str(text)[:4000], "time": now_str()[:16]}
+            self.changed()
+
+    def _sync_chats(self, kind, prefix, chats, untitled, extra=None, notify=True, keep=None):
         """Bring the list of `kind` in line with the unread chats a reader returned.
 
         One to-do per chat with unread messages: titled with the chat's name, its notes the unread
         messages, oldest first, one line each; its fields are <prefix>_chat, _last, _time and _messages.
-        A chat you've since read leaves the list.  Ticking one off hides it until a newer message comes
-        in that chat.  Returns {"added", "reopened", "removed": [item...]}.
+        A chat you've since read leaves the list (but not one that keep(item) says wasn't looked at).
+        Ticking one off hides it until a newer message comes in that chat.
+        Returns {"added", "reopened", "removed": [item...]}.
         """
         lst = self.list_of_kind(kind)
         out = {"added": [], "reopened": [], "removed": []}
@@ -949,8 +977,10 @@ class Store:
                     continue                    # ticked off, and nothing new in it since
                 it["done"], it["completed_at"] = False, None
                 out["reopened"].append(it)
+            if it.get(last) != fields[last]:
+                it["chat_reply"] = None         # something newer than your answer
             it.update(fields)
-        gone = {it["id"] for cid, it in have.items() if cid not in unread}
+        gone = {it["id"] for cid, it in have.items() if cid not in unread and not (keep and keep(it))}
         out["removed"] = [it for it in self.items if it["id"] in gone]
         self.items = [it for it in self.items if it["id"] not in gone]
         self.settings[f"{kind}_fetched"] = when

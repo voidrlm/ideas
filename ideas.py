@@ -773,7 +773,9 @@ class MainWindow(Adw.ApplicationWindow):
         self.teams_busy = False         # Teams is being read right now
         self.teams_error = ""           # why the last Teams fetch failed
         self.whatsapp_busy = False      # WhatsApp is being read right now
-        self.whatsapp_error = ""        # why the last WhatsApp fetch failed
+        self.whatsapp_error = ""        # why the last WhatsApp fetch failed altogether
+        self.whatsapp_errors = {}       # account id -> how its last read went wrong (ideas_whatsapp's "read")
+        self.whatsapp_filter = ""       # the one account whose chats are shown ("": all of them)
         self.icloud_busy = False        # iCloud Reminders is being read right now
         self.icloud_error = ""          # why the last iCloud fetch failed
         self.wallet_open = False        # the Wallet's password was typed; it locks again when you leave it
@@ -855,8 +857,10 @@ class MainWindow(Adw.ApplicationWindow):
         add("teams-fetch", lambda *a: self.fetch_teams(manual=True))
         add("whatsapp-fetch", lambda *a: self.fetch_whatsapp(manual=True))
         add("whatsapp-link", lambda *a: self.link_whatsapp())
-        add("whatsapp-unlink", lambda *a: self.unlink_whatsapp())
-        add("whatsapp-source", lambda a, v: self._pick_whatsapp_source(v.get_string()), "s")
+        add("whatsapp-relink", lambda a, v: self.link_whatsapp(v.get_string()), "s")
+        add("whatsapp-add", lambda a, v: self.add_whatsapp(v.get_string()), "s")
+        add("whatsapp-rename", lambda a, v: self.rename_whatsapp(v.get_string()), "s")
+        add("whatsapp-remove", lambda a, v: self.remove_whatsapp(v.get_string()), "s")
         add("whatsapp-live", lambda *a: self.toggle_whatsapp_live())
         add("icloud-fetch", lambda *a: self.fetch_icloud(manual=True))
         add("ms-account", lambda a, v: self.pick_ms_account(v.get_string()), "s")
@@ -1400,18 +1404,9 @@ class MainWindow(Adw.ApplicationWindow):
             menu.append_section(None, tm)
         if lst.get("kind") == "whatsapp":
             wa = Gio.Menu()
-            _, external, _ = self.whatsapp_source()
-            if self.whatsapp_ready():
+            if self.whatsapp_accounts():
                 wa.append("Fetch from WhatsApp", "win.whatsapp-fetch")
-            elif not external:
-                wa.append("Link WhatsApp…", "win.whatsapp-link")
-            wa.append_submenu("Read WhatsApp from", self._whatsapp_source_menu())
-            profile, _, name = self.whatsapp_source()
-            if external and whatsapp.source_of(profile)[0] in whatsapp.APPS:
-                wa.append(f"Close {name} to Read It" if whatsapp.live_allowed() else f"Read {name} Without Closing It…",
-                          "win.whatsapp-live")
-            if not external and whatsapp.has_profile():
-                wa.append("Unlink Ideas' device…", "win.whatsapp-unlink")
+            wa.append_submenu("Accounts", self._whatsapp_accounts_menu())
             menu.append_section(None, wa)
         if lst.get("kind") == "icloud":
             ic = Gio.Menu()
@@ -1462,6 +1457,13 @@ class MainWindow(Adw.ApplicationWindow):
                 return
         if kind == "whatsapp":
             self.content_stack.set_visible_child_name("items")
+            if self.whatsapp_filter not in [a.id for a in self.whatsapp_accounts()]:
+                self.whatsapp_filter = ""
+            if self.whatsapp_filter and not search:
+                sections = [(h, its) for h, its in
+                            ((h, [it for it in its if not it.get("whatsapp_chat")
+                                  or (it.get("whatsapp_account") or whatsapp.FIRST) == self.whatsapp_filter])
+                             for h, its in sections) if its]
             self._render_whatsapp_head(bool(sections))
             if not sections:
                 return
@@ -1544,6 +1546,10 @@ class MainWindow(Adw.ApplicationWindow):
             kind = (it.get(f"{chat}_kind") or "chat").title()
             meta.append(Gtk.Label(label=f"{it.get('unread') or 1} unread" + (f" · {when}" if when else ""),
                                   css_classes=["due-soon"], tooltip_text=kind))
+            if chat == "whatsapp" and not self.whatsapp_filter:        # which of your WhatsApps, when there are several
+                names = self.whatsapp_names()
+                if len(names) > 1 and names.get(it.get("whatsapp_account") or whatsapp.FIRST):
+                    meta.append(Gtk.Label(label=names[it.get("whatsapp_account") or whatsapp.FIRST], css_classes=["dim-label"]))
         notes = it["notes"].strip().splitlines()
         if chat:                                  # the newest message first
             notes.reverse()
@@ -2581,55 +2587,164 @@ class MainWindow(Adw.ApplicationWindow):
 
     # -- WhatsApp
 
-    def whatsapp_source(self):
-        """(profile, external, name) of the WhatsApp Ideas reads: a browser you also use (external, read
-        only while its window is closed) or Ideas' own linked device."""
-        return whatsapp.active()
+    def whatsapp_accounts(self):
+        """Your WhatsApp accounts (ideas_whatsapp.Account), in your order."""
+        return whatsapp.accounts(self.store.settings)
 
-    def whatsapp_ready(self):
-        """Is there a WhatsApp to read right now?  For a browser you use, that it's signed in; for Ideas'
-        own device, that it was linked.  (A fetch has the last word: if the session is gone it says so.)"""
-        profile, external, _ = self.whatsapp_source()
-        if external:
-            return whatsapp.signed_in(profile)
-        return whatsapp.has_profile() and self.store.settings.get("whatsapp_linked") is True
+    def whatsapp_names(self):
+        return {a.id: a.name for a in self.whatsapp_accounts()}
 
-    def _whatsapp_source_menu(self):
-        """The browsers Ideas can read WhatsApp from, plus its own device."""
+    def _save_whatsapp_accounts(self, accounts):
+        self.store.set_setting("whatsapp_accounts", [a if isinstance(a, dict) else a.as_dict() for a in accounts])
+
+    def _whatsapp_accounts_menu(self):
+        """Each account with what can be done to it, then the ways to add one."""
         menu = Gio.Menu()
-        active, _, _ = self.whatsapp_source()
-        seen = set()
-        for s in whatsapp.sources():
-            seen.add(os.path.abspath(s["profile"]))
-            label = s["name"] + ("" if s["signed_in"] or s["self"] else " — not signed in")
-            menu.append(label, f"win.whatsapp-source::{s['profile']}")
-        if os.path.abspath(whatsapp.SELF_PROFILE) not in seen:
-            menu.append("Ideas (its own device)…", f"win.whatsapp-source::{whatsapp.SELF_PROFILE}")
+        live = whatsapp.live_allowed()
+        mine = Gio.Menu()
+        for a in self.whatsapp_accounts():
+            sub = Gio.Menu()
+            sub.append("Rename…", f"win.whatsapp-rename::{a.id}")
+            if a.own:
+                sub.append("Link Again…", f"win.whatsapp-relink::{a.id}")
+            elif a.app:
+                sub.append("Close It to Read It" if live else "Read It Without Closing It…", "win.whatsapp-live")
+            sub.append("Remove…", f"win.whatsapp-remove::{a.id}")
+            mine.append_submenu(a.name + (f"  {a.number}" if a.number else ""), sub)
+        menu.append_section(None, mine)
+        add = Gio.Menu()
+        for src in whatsapp.sources(self.store.settings):
+            add.append(f"Add {src['name']}", f"win.whatsapp-add::{src['profile']}")
+        add.append("Link with Your Phone…", "win.whatsapp-link")
+        menu.append_section(None, add)
         return menu
 
-    def _pick_whatsapp_source(self, profile):
-        if not profile or not self.store.module_on("whatsapp"):
+    def add_whatsapp(self, profile):
+        """Read a WhatsApp you're already signed in to on this computer (one of ideas_whatsapp.sources)."""
+        src = next((x for x in whatsapp.sources(self.store.settings) if x["profile"] == os.path.abspath(profile)), None)
+        if not src or not self.store.module_on("whatsapp"):
             return
-        is_self = os.path.abspath(profile) == os.path.abspath(whatsapp.SELF_PROFILE)
-        self.store.set_setting("whatsapp_profile", "" if is_self else profile)
+        accounts = self.whatsapp_accounts()
+        self._save_whatsapp_accounts(accounts + [whatsapp.new_account(src["name"], src["profile"],
+                                                                      [a.id for a in accounts])])
         self.whatsapp_error = ""
         self._refresh_if_kind("whatsapp")
-        if is_self and not whatsapp.has_profile():
-            self.link_whatsapp()
-        elif self.whatsapp_ready() and not self.whatsapp_busy:
-            self.fetch_whatsapp(manual=True)
+        self.fetch_whatsapp(manual=True)
+
+    def link_whatsapp(self, account=""):
+        """Make Ideas one of your linked devices: a new account, or one of Ideas' own that needs its code
+        scanned again."""
+        if not self.store.module_on("whatsapp"):
+            return
+        if self.whatsapp_busy:
+            self.toast("WhatsApp is being read. Try again in a moment")
+            return
+        accounts = self.whatsapp_accounts()
+        if account:
+            acct = next((a.as_dict() for a in accounts if a.id == account and a.own), None)
+            if not acct:
+                return
+        else:
+            acct = whatsapp.new_account("WhatsApp", None, [a.id for a in accounts] + [a.profile for a in accounts])
+        WhatsAppLinkDialog(self, acct, new=not account).present(self)
+
+    def whatsapp_was_linked(self, acct, new, name="", number=""):
+        """The Link dialog's code was scanned: keep the account and read its chats."""
+        accounts = [a.as_dict() for a in self.whatsapp_accounts()]
+        if new:
+            taken = {a["name"] for a in accounts}
+            label = "WhatsApp" if "WhatsApp" not in taken else f"WhatsApp ({name or number or len(accounts) + 1})"
+            accounts.append(dict(acct, name=label, number=number))
+        else:
+            for a in accounts:
+                if a["id"] == acct["id"]:
+                    a["number"] = number or a.get("number") or ""
+        self._save_whatsapp_accounts(accounts)
+        self.whatsapp_errors.pop(acct["id"], None)
+        self.whatsapp_error = ""
+        self.toast(f"WhatsApp is linked{' as ' + name if name else ''}")
+        self._refresh_if_kind("whatsapp")
+        self.fetch_whatsapp(manual=False)
+
+    def rename_whatsapp(self, account):
+        acct = next((a for a in self.whatsapp_accounts() if a.id == account), None)
+        if not acct:
+            return
+        d = Adw.AlertDialog(heading="Rename Account", body="What this WhatsApp is called in Ideas and on your phone.")
+        entry = Gtk.Entry(text=acct.name, activates_default=True, max_length=40)
+        d.set_extra_child(entry)
+        d.add_response("cancel", "Cancel")
+        d.add_response("save", "Rename")
+        d.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+        d.set_default_response("save")
+        d.set_close_response("cancel")
+
+        def chosen(_d, response):
+            name = entry.get_text().strip()
+            if response != "save" or not name:
+                return
+            self._save_whatsapp_accounts([dict(a.as_dict(), name=name) if a.id == account else a.as_dict()
+                                          for a in self.whatsapp_accounts()])
+            self.refresh(sidebar=False)
+        d.connect("response", chosen)
+        d.present(self)
+
+    def remove_whatsapp(self, account):
+        """Stop reading an account.  One of Ideas' own is signed out of WhatsApp and its profile deleted;
+        a browser of yours is left exactly as it is."""
+        acct = next((a for a in self.whatsapp_accounts() if a.id == account), None)
+        if not acct:
+            return
+        d = Adw.AlertDialog(
+            heading=f"Remove {acct.name}?",
+            body=("Ideas signs its own linked device out of WhatsApp and forgets it: it leaves Linked Devices on "
+                  "your phone. Its chats leave this list." if acct.own else
+                  f"Ideas stops reading it, and its chats leave this list. {acct.name} itself isn't touched: it "
+                  "stays signed in."))
+        d.add_response("cancel", "Cancel")
+        d.add_response("remove", "Remove")
+        d.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+        d.set_close_response("cancel")
+
+        def forget(res=None):
+            self.whatsapp_busy = False
+            if self._closed:
+                return
+            self._save_whatsapp_accounts([a for a in self.whatsapp_accounts() if a.id != account])
+            self.store.forget_whatsapp_account(account)
+            self.whatsapp_errors.pop(account, None)
+            if acct.own and not (isinstance(res, dict) and res.get("signed_out")):
+                self.toast(f"{acct.name} was forgotten here. If it's still under Linked Devices on your phone, "
+                           "remove it there")
+            else:
+                self.toast(f"{acct.name} was removed")
+            self.refresh(sidebar=True)
+
+        def chosen(_d, response):
+            if response != "remove" or self.whatsapp_busy:
+                return
+            if not acct.own:
+                forget()
+                return
+            self.whatsapp_busy = True
+            in_background(lambda: whatsapp.run_unlink(account), forget)
+            self._refresh_if_kind("whatsapp")
+        d.connect("response", chosen)
+        d.present(self)
 
     def toggle_whatsapp_live(self):
-        """Whether the WhatsApp app's open window is read in place (it's then started with Chrome's
+        """Whether a WhatsApp app's open window is read in place (it's then started with Chrome's
         debugging port) or closed for a moment each time.  Turning it on is a choice about this computer,
         so it's asked."""
-        profile, external, name = self.whatsapp_source()
-        if not external or whatsapp.source_of(profile)[0] not in whatsapp.APPS:
+        apps = [a for a in self.whatsapp_accounts() if a.app]
+        if not apps:
             return
+        name = apps[0].name if len(apps) == 1 else "your WhatsApp apps"
 
         def set_to(on):
             self.store.set_setting("whatsapp_live", on)
-            whatsapp.launcher_flag(profile, on)
+            for a in apps:
+                whatsapp.launcher_flag(a.profile, on)
             self.toast(f"{name} is read without being closed, after one last time" if on
                        else f"{name} is closed for a moment when it's read, from the next time it's opened")
             self.refresh(sidebar=False)
@@ -2638,10 +2753,10 @@ class MainWindow(Adw.ApplicationWindow):
             return
         d = Adw.AlertDialog(
             heading=f"Read {name} without closing it?",
-            body=f"When {name} is open, Ideas closes it for a few seconds to read your chats and opens it again. "
-                 f"It can read the open window instead, if {name} is started with Chrome's debugging port.\n\n"
+            body=f"When a WhatsApp app is open, Ideas closes it for a few seconds to read your chats and opens it "
+                 f"again. It can read the open window instead, if the app is started with Chrome's debugging port.\n\n"
                  f"That port is only reachable from this computer, but any program running here as you could "
-                 f"use it to read and control {name}. Turn it on only if you're fine with that.")
+                 f"use it to read and control that window. Turn it on only if you're fine with that.")
         d.add_response("cancel", "Cancel")
         d.add_response("on", "Turn On")
         d.set_close_response("cancel")
@@ -2649,106 +2764,95 @@ class MainWindow(Adw.ApplicationWindow):
         d.present(self)
 
     def _render_whatsapp_head(self, has_items):
-        """The WhatsApp list's heading: which WhatsApp it reads, Fetch (or Link, for its own unlinked
-        device), and why the last fetch failed or what to do first."""
-        profile, external, name = self.whatsapp_source()
-        ready = self.whatsapp_ready()
+        """The WhatsApp list's heading: your accounts, Fetch, which account's chats to show, and what went
+        wrong the last time.  With no account yet: the ways to add one."""
+        accounts = self.whatsapp_accounts()
         head = Gtk.Box(spacing=6, css_classes=["section-heading"])
         head.append(Gtk.Label(label="Unread in WhatsApp", xalign=0, hexpand=True, css_classes=["heading"]))
-        source = Gtk.MenuButton(label=name, css_classes=["fetch-btn"], valign=Gtk.Align.CENTER,
-                                menu_model=self._whatsapp_source_menu(),
-                                tooltip_text="Which WhatsApp Ideas reads your chats from")
-        head.append(source)
-        when = self.store.settings.get("whatsapp_fetched")
-        if ready:
-            head.append(fetch_button("Fetch", self.whatsapp_busy, "win.whatsapp-fetch",
-                                     "Read your unread chats from WhatsApp, without marking them as read", when))
-        elif not external:
-            head.append(Gtk.Button(label="Link…", css_classes=["fetch-btn"], valign=Gtk.Align.CENTER,
-                                   action_name="win.whatsapp-link",
-                                   tooltip_text="Make Ideas one of your linked devices in WhatsApp"))
         self.items_box.append(head)
-        if external and not ready:
-            hint = (f"{name} isn't signed in to WhatsApp Web. Open {name}, sign in, then press Fetch. Or choose "
-                    "another WhatsApp above.")
-        elif not external and not ready:
-            hint = ("Link Ideas to WhatsApp once, by scanning a code with your phone as you would for WhatsApp "
-                    "Web, or choose a WhatsApp you're already signed in to above. Your unread chats then come "
-                    "in here without being marked as read.")
-        elif self.whatsapp_error:
-            hint = self.whatsapp_error
-        elif has_items or self.whatsapp_busy:
+        if not accounts:
+            self._render_whatsapp_setup()
             return
-        elif when:
-            hint = "No unread chats. Add a to-do of your own above."
-        else:
-            hint = "Press Fetch. Your unread chats come in here without being marked as read."
-        self.items_box.append(Gtk.Label(label=hint, xalign=0, wrap=True, css_classes=["dim-label", "pkg-hint"]))
+        head.append(Gtk.MenuButton(label="Accounts" if len(accounts) > 1 else accounts[0].name,
+                                   css_classes=["fetch-btn"], valign=Gtk.Align.CENTER,
+                                   menu_model=self._whatsapp_accounts_menu(),
+                                   tooltip_text="Your WhatsApp accounts: add, rename or remove one"))
+        when = self.store.settings.get("whatsapp_fetched")
+        head.append(fetch_button("Fetch", self.whatsapp_busy, "win.whatsapp-fetch",
+                                 "Read your unread chats from WhatsApp, without marking them as read", when))
+        if len(accounts) > 1:           # all of them together, or one at a time
+            counts = {}
+            for it in self.store.items:
+                if it.get("whatsapp_chat") and not it["done"]:
+                    key = it.get("whatsapp_account") or whatsapp.FIRST
+                    counts[key] = counts.get(key, 0) + 1
+            pick = Gtk.Box(css_classes=["linked"], halign=Gtk.Align.START, margin_bottom=4)
+            for aid, label, n in [("", "All", sum(counts.values()))] + [(a.id, a.name, counts.get(a.id, 0)) for a in accounts]:
+                b = Gtk.ToggleButton(label=f"{label}  {n}" if n else label, active=self.whatsapp_filter == aid)
+                b.connect("clicked", lambda _b, aid=aid: self._show_whatsapp(aid))
+                pick.append(b)
+            self.items_box.append(pick)
+        hints = []
+        for a in accounts:              # an account that couldn't be read: why, and what to do
+            bad = self.whatsapp_errors.get(a.id)
+            if bad:
+                hints.append((str(bad.get("error") or f"{a.name} couldn't be read"), a.id if bad.get("link") and a.own else ""))
+        if self.whatsapp_error and not hints:
+            hints.append((self.whatsapp_error, ""))
+        if not hints and not has_items and not self.whatsapp_busy:
+            hints.append(("No unread chats. Add a to-do of your own above." if when else
+                          "Press Fetch. Your unread chats come in here without being marked as read.", ""))
+        for text, relink in hints:
+            row = Gtk.Box(spacing=8)
+            row.append(Gtk.Label(label=text, xalign=0, wrap=True, hexpand=True, css_classes=["dim-label", "pkg-hint"]))
+            if relink:
+                again = Gtk.Button(label="Link Again…", css_classes=["fetch-btn"], valign=Gtk.Align.CENTER,
+                                   action_name="win.whatsapp-relink")
+                again.set_action_target_value(GLib.Variant("s", relink))
+                row.append(again)
+            self.items_box.append(row)
 
-    def link_whatsapp(self):
-        if not self.store.module_on("whatsapp"):
-            return
-        _, external, _ = self.whatsapp_source()
-        if external:        # reading a browser you use: there's nothing to link
-            self.store.set_setting("whatsapp_profile", "")
-            self._refresh_if_kind("whatsapp")
-        if self.whatsapp_busy:
-            self.toast("WhatsApp is being read. Try again in a moment")
-            return
-        WhatsAppLinkDialog(self).present(self)
+    def _show_whatsapp(self, account):
+        self.whatsapp_filter = account
+        self.refresh(sidebar=False)
 
-    def whatsapp_was_linked(self, name=""):
-        """The Link dialog's code was scanned: remember it and read the chats."""
-        self.store.set_setting("whatsapp_profile", "")
-        self.store.set_setting("whatsapp_linked", True)
-        self.whatsapp_error = ""
-        self.toast(f"WhatsApp is linked{' as ' + name if name else ''}")
-        self.fetch_whatsapp(manual=False)
-
-    def unlink_whatsapp(self):
-        d = Adw.AlertDialog(heading="Unlink Ideas' device?",
-                            body="Ideas signs its own linked device out of WhatsApp and forgets it: it leaves "
-                                 "Linked Devices on your phone. The chats in this list stay until you delete them.")
-        d.add_response("cancel", "Cancel")
-        d.add_response("unlink", "Unlink")
-        d.set_response_appearance("unlink", Adw.ResponseAppearance.DESTRUCTIVE)
-        d.set_close_response("cancel")
-
-        def unlinked(res):
-            self.whatsapp_busy = False
-            if self._closed:
-                return
-            self.store.set_setting("whatsapp_linked", False)
-            self.whatsapp_error = ""
-            if isinstance(res, Exception) or not res.get("ok"):
-                self.toast("Ideas' device was forgotten here. Remove it under Linked Devices on your phone too")
-            elif res.get("signed_out"):
-                self.toast("Ideas' device was unlinked")
-            else:
-                self.toast("Ideas' device was forgotten here. If it's still under Linked Devices on your phone, remove it there")
-            self._refresh_if_kind("whatsapp")
-
-        def chosen(_d, response):
-            if response != "unlink" or self.whatsapp_busy:
-                return
-            self.whatsapp_busy = True
-            in_background(whatsapp.run_unlink, unlinked)
-            self._refresh_if_kind("whatsapp")
-        d.connect("response", chosen)
-        d.present(self)
+    def _render_whatsapp_setup(self):
+        """No WhatsApp yet: the ones you're already signed in to on this computer, a press each, and
+        linking with your phone, which works for anybody."""
+        self.items_box.append(Gtk.Label(
+            label="Add your WhatsApp. Your unread chats then come in here without being marked as read, and "
+                  "you can answer them from here or from your phone.",
+            xalign=0, wrap=True, css_classes=["dim-label", "pkg-hint"]))
+        lb = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE, margin_top=6)
+        for src in whatsapp.sources(self.store.settings):
+            row = Adw.ActionRow(
+                title=f"Use {src['name']}", activatable=True,
+                subtitle="You're signed in there already. Ideas closes it for a few seconds whenever it reads, "
+                         "and opens it again." if src["app"] else
+                         "You're signed in there already, but it can only be read while that browser is closed.")
+            row.set_action_name("win.whatsapp-add")
+            row.set_action_target_value(GLib.Variant("s", src["profile"]))
+            row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+            lb.append(row)
+        row = Adw.ActionRow(title="Link with Your Phone", activatable=True,
+                            subtitle="Scan a code once with WhatsApp on your phone, as you would for WhatsApp Web. "
+                                     "Works at any time, with nothing else to keep open.")
+        row.set_action_name("win.whatsapp-link")
+        row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        lb.append(row)
+        self.items_box.append(lb)
 
     def fetch_whatsapp(self, manual=True):
-        """Read your unread WhatsApp chats (ideas_whatsapp, in Chrome with no window) and bring the WhatsApp
-        list in line."""
+        """Read the unread chats of every WhatsApp account (ideas_whatsapp, in Chrome with no window) and
+        bring the WhatsApp list in line."""
         if self.whatsapp_busy or not self.store.module_on("whatsapp"):
             return False
-        if not self.whatsapp_ready():
-            _, external, _ = self.whatsapp_source()
-            if manual and not external:
-                self.link_whatsapp()
-            elif manual:
+        if not self.whatsapp_accounts():
+            if manual:
                 self._refresh_if_kind("whatsapp")
             return False
+        if "whatsapp_accounts" not in self.store.settings:      # the one from before there could be several
+            self._save_whatsapp_accounts(self.whatsapp_accounts())
         self.whatsapp_busy = True
         in_background(whatsapp.run, lambda res: self._whatsapp_fetched(res, manual))
         self._refresh_if_kind("whatsapp")
@@ -2758,25 +2862,27 @@ class MainWindow(Adw.ApplicationWindow):
         self.whatsapp_busy = False
         if self._closed:
             return
-        if isinstance(res, Exception) or not res.get("ok"):
-            if isinstance(res, dict) and res.get("link"):      # Ideas' own device isn't linked (any more)
-                self.store.set_setting("whatsapp_linked", False)
-                self.whatsapp_error = ""
-                if manual:
-                    self.toast("WhatsApp isn't linked any more. Press Link")
-            else:
-                self.whatsapp_error = str(res if isinstance(res, Exception) else res.get("error")) or "Couldn't read WhatsApp"
-                if manual:
-                    self.toast(self.whatsapp_error)
+        if not isinstance(res, dict):
+            res = {"ok": False, "error": str(res) or "Couldn't read WhatsApp"}
+        read = [r for r in res.get("read") or () if isinstance(r, dict)]
+        self.whatsapp_errors = {r["id"]: r for r in read if not r.get("ok")}
+        self.whatsapp_error = "" if res.get("ok") or self.whatsapp_errors else str(res.get("error") or "Couldn't read WhatsApp")
+        numbers = {r["id"]: r["number"] for r in read if r.get("ok") and r.get("number")}
+        if any(a.number != numbers.get(a.id, a.number) for a in self.whatsapp_accounts()):
+            self._save_whatsapp_accounts([dict(a.as_dict(), number=numbers.get(a.id, a.number))
+                                          for a in self.whatsapp_accounts()])
+        if not res.get("ok"):
+            if manual:
+                self.toast(str(res.get("error") or "Couldn't read WhatsApp"))
             self._refresh_if_kind("whatsapp")
             return
-        self.whatsapp_error = ""
-        if not self.whatsapp_source()[1]:
-            self.store.set_setting("whatsapp_linked", True)
-        out = self.store.sync_whatsapp(res.get("chats") or [])
+        out = self.store.sync_whatsapp(res.get("chats") or [], unread_in=[r["id"] for r in read if r.get("ok")])
         new = len(out["added"]) + len(out["reopened"])
+        missed = [r["name"] for r in read if not r.get("ok")]
         if new:
             self.toast(f"{plural(new, 'chat')} with new messages in WhatsApp")
+        elif manual and missed:
+            self.toast(f"{', '.join(missed)} couldn't be read")
         elif manual:
             n = sum(1 for it in self.store.items if it.get("whatsapp_chat") and not it["done"])
             self.toast(f"{plural(n, 'unread chat')} in WhatsApp" if n else "No unread chats in WhatsApp")
@@ -3390,9 +3496,11 @@ class WhatsAppLinkDialog(Adw.Dialog):
     """Make Ideas one of your linked devices: the code WhatsApp Web offers (read by ideas_whatsapp --link in
     its hidden browser), drawn here for your phone to scan.  Closing it stops the linking."""
 
-    def __init__(self, win):
+    def __init__(self, win, acct, new=True):
         super().__init__(title="Link WhatsApp", content_width=420)
         self.win = win
+        self.acct = acct            # the account as it's kept (ideas_whatsapp.new_account)
+        self.new = new              # not one of your accounts yet: it becomes one when it's linked
         self.proc = None
         self.gone = False
         self.linked = False
@@ -3415,8 +3523,9 @@ class WhatsAppLinkDialog(Adw.Dialog):
         self.steps = Gtk.Label(wrap=True, xalign=0, css_classes=["dim-label"],
                                label="On your phone, open WhatsApp, go to Settings (or the ⋮ menu), then Linked "
                                      "Devices, tap Link a Device and point the phone at this code.\n\n"
-                                     "Ideas becomes one of your linked devices, in a hidden browser of its own, "
-                                     "and only reads: no chat is opened and nothing is marked as read.")
+                                     "Ideas becomes one of your linked devices, in a hidden browser of its own. "
+                                     "No chat is opened and nothing is marked as read; it sends only what you "
+                                     "write as a reply.")
         self.again = Gtk.Button(label="Try Again", halign=Gtk.Align.CENTER, css_classes=["pill", "suggested-action"],
                                 visible=False)
         self.again.connect("clicked", lambda *_: self._start())
@@ -3436,7 +3545,7 @@ class WhatsAppLinkDialog(Adw.Dialog):
         def run():
             last = None
             try:
-                proc = self.proc = whatsapp.start_link()
+                proc = self.proc = whatsapp.start_link(self.acct)
                 if self.gone:
                     self._stop(proc)
                 for line in proc.stdout:
@@ -3470,7 +3579,7 @@ class WhatsAppLinkDialog(Adw.Dialog):
         elif m.get("linked"):
             self.linked = True
             self.close()
-            self.win.whatsapp_was_linked(str(m.get("name") or ""))
+            self.win.whatsapp_was_linked(self.acct, self.new, str(m.get("name") or ""), str(m.get("number") or ""))
         elif "linked" in m:
             self.qr.set_visible(False)
             self.spin.set_visible(False)
@@ -3493,8 +3602,18 @@ class WhatsAppLinkDialog(Adw.Dialog):
 
     def _on_closed(self, *_):
         self.gone = True
-        if self.proc:
-            self._stop(self.proc)
+        proc = self.proc
+        if proc:
+            self._stop(proc)
+        if self.new and not self.linked:        # it never became an account: its half-made profile goes
+            profile = self.acct["profile"]
+
+            def tidy():
+                if proc:
+                    with contextlib.suppress(Exception):
+                        proc.wait(timeout=20)
+                whatsapp.forget_profile(profile)
+            threading.Thread(target=tidy, daemon=True).start()
 
 
 # ===================================================================== Remote Access

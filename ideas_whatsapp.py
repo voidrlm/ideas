@@ -1,14 +1,16 @@
-"""List your unread WhatsApp messages without marking anything as read.
+"""List your unread WhatsApp messages without marking anything as read, and send a reply you wrote.
 
 Run as a script in the same Python as ideas_orders (its runtime, with Playwright) and prints one JSON
 object.  No GTK in here.
 
-How it signs in.  WhatsApp has no password to borrow: a computer reads your chats by being one of your
-linked devices.  So Ideas is one, in a Chrome profile of its own (~/.local/share/ideas/whatsapp-chrome)
-that no window ever shows.  You link it once (--link prints the code WhatsApp Web shows, and Ideas draws
-it for your phone to scan); after that the profile holds the keys and nothing has to be typed.  The
-WhatsApp Web you may have open in your own Chrome is another linked device and is left alone: a linked
-device can't be copied, two copies of one would break each other.
+Accounts.  Ideas reads as many WhatsApps as you add (the setting whatsapp_accounts).  Each is one of:
+  * a WhatsApp you're already signed in to on this computer: a WhatsApp app with a browser profile of its
+    own, or your everyday browser.  Nothing to set up, and Ideas never signs it out or deletes it;
+  * a linked device of Ideas' own, in a Chrome profile no window ever shows.  You link it once (--link
+    prints the code WhatsApp Web shows, and Ideas draws it for your phone to scan); after that the
+    profile holds the keys.  This is the one that works for anybody, whatever else is on the computer.
+A linked device can't be copied, two copies of one would break each other, so Ideas never runs a second
+Chrome beside one that's open on the same profile (see chrome()).
 
 Why nothing is marked as read.  WhatsApp tells people you've read their messages when a chat is opened
 on the screen of a window you're looking at.  Here:
@@ -24,18 +26,28 @@ watch the requests and refuse the ones that write: the three things above are wh
 linked device can't avoid: messages that arrive while it's reading count as delivered (two grey ticks),
 as they do on your phone.
 
-Output: {"ok": true, "chats": [chat, ...]} | {"ok": false, "error": "...", "link": true if it isn't linked}
-chat:    {"id", "kind", "title", "url", "time", "unread", "last", "messages": [message, ...]}   newest first
-         kind: chat | group
-message: {"id", "from", "time", "text", "quote": {"from", "text"} | null, "url"}                oldest first
+The one thing it writes.  A reply: words you typed, to a chat that's in your list, handed to the function
+WhatsApp Web's own message box uses.  Nothing else about the chat changes: it isn't opened and isn't
+marked as read.
 
-    ~/.local/share/ideas/orders-runtime/bin/python ideas_whatsapp.py [--link | --serve | --unlink | --probe]
+Output: {"ok": true, "chats": [chat, ...], "read": [account, ...]} | {"ok": false, "error": "...",
+         "setup": true if no WhatsApp has been added}
+chat:    {"id", "account", "kind", "title", "url", "time", "unread", "last", "messages": [message, ...]}
+         newest first; kind: chat | group; id: "<account>|<the chat's id in WhatsApp>"
+message: {"id", "from", "time", "text", "quote": {"from", "text"} | null, "url"}                oldest first
+account: {"id", "name", "ok", "count", "number"} | {"id", "name", "ok": false, "error", "link" | "signin" | "busy": true}
+
+    ~/.local/share/ideas/orders-runtime/bin/python ideas_whatsapp.py [--link | --serve | --unlink | --probe | --send]
+                                                                     [--account=ID]
 
 --link    a line of JSON each time the code to scan changes ({"qr": "..."}), then {"linked": true, "name"}
-          or {"linked": false, "error"}.  It ends when stdin closes.
---serve   keeps the same Chrome open for a while and answers questions, a line of JSON each, for choosing
-          messages on the phone: the same questions and answers as ideas_teams --serve.
---unlink  signs this linked device out and deletes its profile.
+          or {"linked": false, "error"}.  It ends when stdin closes.  (--account: one of Ideas' own, or
+          --new: one that isn't in your accounts yet, as JSON.)
+--serve   keeps Chrome open for a while and answers questions, a line of JSON each, for choosing messages
+          on the phone and replying: the same questions and answers as ideas_teams --serve, for every
+          account at once.
+--send    reads {"chat", "text"} from stdin and sends that reply.
+--unlink  signs one of Ideas' own linked devices out and deletes its profile (--account).
 --probe   what WhatsApp Web looks like inside, in counts and names of fields: no names, no messages.
 """
 
@@ -62,34 +74,32 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # run with -I: f
 import ideas_orders as orders  # noqa: E402
 from ideas_orders import Problem  # noqa: E402
 
-# Ideas reads a WhatsApp Web that's already signed in.  Which one is a setting (whatsapp_profile, a
-# Chrome user-data-dir):
-#   * a browser you already use: the WhatsApp 2 app, or your everyday Chrome.  WhatsApp lets one copy of a
-#     device run at a time, so Ideas never runs a second one beside it:
+# Where a WhatsApp is signed in: each account is a Chrome user-data-dir (see "your accounts" below).
+#   * a browser you already use.  WhatsApp lets one copy of a device run at a time, so Ideas never runs a
+#     second one beside it:
 #       - it's closed: a Chrome with no window is opened on its profile for the moment (chrome());
-#       - an app (APPS) that's open is closed, read the same way, and opened again as it was.  Your
-#         everyday browser is never closed (Busy);
+#       - a WhatsApp app (a window that is nothing but WhatsApp, with a profile of its own: is_app) that's
+#         open is closed, read the same way, and opened again as it was.  Your everyday browser is never
+#         closed (Busy);
 #       - only if you've turned it on (the setting whatsapp_live): the app is started with LIVE_FLAG, and
-#         its open window is read in place over Chrome's debugging port (Cdp), with code that only reads.
-#         That port lets any program running as you on this computer drive that window, which is why
-#         it's your choice and off until you make it;
+#         its open window is read in place over Chrome's debugging port (Cdp).  That port lets any
+#         program running as you on this computer drive that window, which is why it's your choice and
+#         off until you make it;
 #     and it is never signed out or deleted by Ideas.
-#   * none set: a linked device of Ideas' own (SELF_PROFILE), set up once with --link.
-SELF_PROFILE = os.path.join(os.path.dirname(orders.RUNTIME), "whatsapp-chrome")
+#   * a linked device of Ideas' own (own: true), set up once with --link.
+SELF_PROFILE = os.path.join(os.path.dirname(orders.RUNTIME), "whatsapp-chrome")       # the first of Ideas' own
 URL = "https://web.whatsapp.com/"
 HOST = "web.whatsapp.com"
 HOME = os.path.expanduser("~")
-# Browsers that may already be signed in to WhatsApp Web: (key, name, user-data-dir).  "Default" profile.
-# APPS are the ones that are nothing but a WhatsApp window: Ideas may close and reopen such a one itself
-# (see chrome()), which it would never do to your everyday browser.
-APPS = ("whatsapp-2",)
-LAUNCHERS = {"whatsapp-2": os.path.join(HOME, ".local", "share", "applications", "whatsapp-2.desktop")}
+LAUNCHER_DIR = os.path.join(HOME, ".local", "share", "applications")
 LIVE_FLAG = "--remote-debugging-port"     # with this, an open window can be read in place (see Cdp)
+# Everyday browsers that may be signed in to WhatsApp Web: (name, user-data-dir).  Their "Default" profile.
 BROWSERS = (
-    ("whatsapp-2", "WhatsApp 2", os.path.join(HOME, ".local", "share", "whatsapp-2", "chrome")),
-    ("chrome", "Google Chrome", os.path.join(HOME, ".config", "google-chrome")),
-    ("chromium", "Chromium", os.path.join(HOME, ".config", "chromium")),
+    ("Google Chrome", os.path.join(HOME, ".config", "google-chrome")),
+    ("Chromium", os.path.join(HOME, ".config", "chromium")),
 )
+FIRST = "main"           # the id of the WhatsApp that was read before there could be several
+SEP = "|"                # "<account>|<chat>": a chat's id everywhere outside this file
 
 READY_WAIT = 75          # seconds for WhatsApp Web to connect
 SETTLE = 12              # at most this long after connecting for what came while it was closed
@@ -99,6 +109,8 @@ MAX_CHATS = 60
 PAGE_SIZE = 50           # newest unread messages read per chat
 RECENT_CHATS = 200       # chats offered to choose from, newest first
 THREAD_SIZE = 60         # newest messages of the chat you open
+SEND_WAIT = 25           # seconds for WhatsApp to say a reply has gone
+REPLY_MAX = 4000         # characters in a reply
 IDLE = 100               # seconds --serve stays open with nothing asked
 BORROWED_IDLE = 20       # the same, when an app had to be closed for it: it's opened again when this ends
 MEDIA_LIMIT = 12 << 20   # a picture
@@ -109,13 +121,15 @@ MEDIA_KINDS = ((b"\xff\xd8\xff", "jpg", "image/jpeg"), (b"\x89PNG\r\n", "png", "
                (b"GIF8", "gif", "image/gif"), (b"RIFF", "webp", "image/webp"))
 UNPAIRED = ("UNPAIRED", "UNPAIRED_IDLE")
 NOT_LINKED = "WhatsApp isn't linked yet. Open the WhatsApp list in Ideas on your computer and press Link."
+NO_ACCOUNT = "No WhatsApp has been added yet. Open the WhatsApp list in Ideas on your computer and add yours."
 
 
 class NotLinked(Problem):
     """WhatsApp Web shows its code to scan: this profile isn't one of your linked devices (any more)."""
 
-    def __init__(self, msg=NOT_LINKED):
-        super().__init__(msg)
+    def __init__(self, name=""):
+        super().__init__(f"{name} isn't linked to your phone any more. Open the WhatsApp list in Ideas on your "
+                         "computer and link it again." if name else NOT_LINKED)
 
 
 class NotSignedIn(Problem):
@@ -130,8 +144,9 @@ class Busy(Problem):
     be on a profile, and WhatsApp allows one copy of a device."""
 
     def __init__(self, name="WhatsApp"):
-        super().__init__(f"WhatsApp can't be read from {name} while {name} is open. Choose WhatsApp 2, or "
-                         "Ideas' own device, under Read WhatsApp from.")
+        super().__init__(f"{name} is open, and Ideas doesn't close your everyday browser to read WhatsApp. To read "
+                         "this WhatsApp at any time, link it in Ideas on your computer: the WhatsApp list, then "
+                         "Accounts, then Link with Your Phone.")
 
 
 # What WhatsApp Web's own code is kept from doing, by module and function (see the top of this file).
@@ -394,7 +409,7 @@ INIT_JS = r"""(() => {
     guard,
     state() {
       const out = { require: typeof window.require === 'function', qr: null, state: null, synced: false, offline: false,
-                    chats: 0, name: '' };
+                    chats: 0, name: '', number: '' };
       const q = document.querySelector('[data-ref]');
       if (q) out.qr = q.getAttribute('data-ref') || null;
       const S = got('WAWebSocketModel'), cmd = got('WAWebCmd'), C = got('WAWebCollections'), conn = got('WAWebConnModel');
@@ -402,6 +417,11 @@ INIT_JS = r"""(() => {
       if (cmd && cmd.Cmd) out.offline = cmd.Cmd.isOfflineDeliveryEnd === true;
       if (C && C.Chat) out.chats = arr(C.Chat).length;
       if (conn && conn.Conn) out.name = str(conn.Conn.pushname);
+      if (out.state === 'CONNECTED') {
+        const U = got('WAWebUserPrefsMeUser');
+        try { out.number = phone(U.getMaybeMePnUser()); } catch (e) {}
+        if (!out.number) { try { out.number = phone(conn.Conn.wid); } catch (e) {} }
+      }
       return out;
     },
     chats(max) {
@@ -423,6 +443,29 @@ INIT_JS = r"""(() => {
       const c = chatOf(id);
       if (!c) return null;
       return { ...row(c), messages: (await recent(c, (list) => list.length >= size)).slice(-size) };
+    },
+    // A reply you wrote, to a chat you already have: given to the function WhatsApp Web's own message box
+    // uses.  It has gone when the message is in the chat and WhatsApp's server has taken it (one tick).
+    async send(id, text, wait) {
+      const c = chatOf(id);
+      if (!c || !kindOf(c)) return { error: 'gone' };
+      const T = req('WAWebSendTextMsgChatAction');
+      if (!T || typeof T.sendTextMsgToChat !== 'function') return { error: 'changed' };
+      const had = new Set(arr(c.msgs).map((m) => sid(m && m.id)));
+      const mineNow = () => arr(c.msgs).find((m) => m && m.id && m.id.fromMe && !had.has(sid(m.id)) && m.body === text) || null;
+      let why = '';
+      try { Promise.resolve(T.sendTextMsgToChat(c, text, {})).catch((e) => { why = String(e && e.message || e).slice(0, 120); }); }
+      catch (e) { return { error: 'failed', why: String(e && e.message || e).slice(0, 120) }; }
+      const until = Date.now() + wait;
+      let m = null;
+      while (Date.now() < until) {
+        m = m || mineNow();
+        if (m && Number(m.ack) >= 1) return { id: sid(m.id), t: Number(m.t) || 0 };
+        if (m && Number(m.ack) < 0) return { error: 'failed', why: 'refused' };
+        if (!m && why && Date.now() > until - wait + 4000) break;
+        await new Promise((ok) => setTimeout(ok, 150));
+      }
+      return m ? { error: 'pending' } : { error: 'failed', why };
     },
     // A picture or a document, fetched and kept here for chunk() to hand over.
     files: {},
@@ -490,8 +533,14 @@ INIT_JS = r"""(() => {
       const out = { state: api.state(), guard: guard(true), refused: refused.length, chats: [] };
       out.state.qr = out.state.qr ? out.state.qr.length : null; out.state.name = out.state.name.length;
       const L = req('WAWebChatLoadMessages'), dm = req('WAWebDownloadManager');
+      const T = req('WAWebSendTextMsgChatAction');
       out.modules = { load: !!(L && typeof L.loadEarlierMsgs === 'function'),
-                      media: !!(dm && dm.downloadManager && typeof dm.downloadManager.downloadAndMaybeDecrypt === 'function') };
+                      media: !!(dm && dm.downloadManager && typeof dm.downloadManager.downloadAndMaybeDecrypt === 'function'),
+                      send: !!(T && typeof T.sendTextMsgToChat === 'function'),
+                      sendArgs: T && typeof T.sendTextMsgToChat === 'function' ? T.sendTextMsgToChat.length : -1 };
+      // the names of WhatsApp's own code for sending (its code, nobody's words)
+      out.senders = Object.keys(map() || {}).filter((k) => /^WAWebSend(Text)?Msg/.test(k)).slice(0, 40);
+      out.number = out.state.number ? out.state.number.length : 0; out.state.number = out.number;
       const all = listed();
       out.count = { all: arr((req('WAWebCollections') || {}).Chat).length, chats: all.length, unread: all.filter(unreadOf).length,
                     archived: all.filter((c) => c.archive).length, groups: all.filter((c) => kindOf(c) === 'group').length };
@@ -540,6 +589,16 @@ def message_words(m):
     parts = [m.get("text") or "", "[picture]" if m.get("picture") else "",
              f"[file: {file.get('name')}]" if file else ""]
     return " ".join(p for p in parts if p).strip()
+
+
+def join_id(account, chat):
+    return f"{account}{SEP}{chat}"
+
+
+def split_id(cid):
+    """("account", "the chat's id in WhatsApp"); a chat from before there were accounts is the first's."""
+    a, sep, chat = str(cid or "").partition(SEP)
+    return (a, chat) if sep else ("", a)
 
 
 def chat_entry(row):
@@ -679,14 +738,16 @@ class Cdp:
 
 
 class WhatsApp:
-    """WhatsApp Web, to ask.  ctx: a Chrome of Ideas' own (Playwright), which it opens the page in.
-    live: the window of a browser you're using (Cdp), which it only reads from."""
+    """One account's WhatsApp Web, to ask.  ctx: a Chrome of Ideas' own (Playwright), which it opens the
+    page in.  live: the window of a browser you're using (Cdp), which is asked in place."""
 
-    def __init__(self, ctx=None, live=None):
+    def __init__(self, acct, ctx=None, live=None):
+        self.acct = acct
         self.ctx = ctx
         self.live = live
         self.page = None
         self.guard = {}
+        self.borrowed = False       # an app was closed for this, and is opened again when it ends
 
     async def start(self):
         if self.live:
@@ -712,13 +773,12 @@ class WhatsApp:
 
     async def ready(self, wait=READY_WAIT):
         """Wait until WhatsApp is connected and has what arrived while it was closed.  If it asks for its
-        code to be scanned, the session is gone: NotSignedIn for a browser you use, else NotLinked."""
+        code to be scanned, the session is gone: NotLinked for a device of Ideas', else NotSignedIn."""
         began, deadline, since, st = time.time(), time.time() + wait, None, {}
         while time.time() < deadline:
             st = await self.state()
             if st.get("qr") or st.get("state") in UNPAIRED:
-                _, external, name = active()
-                raise NotSignedIn(name) if external else NotLinked()
+                raise NotLinked(self.acct.name) if self.acct.own else NotSignedIn(self.acct.name)
             if self.live and st.get("chats") and (st.get("state") == "CONNECTED" or time.time() - began > 5):
                 return st                   # your own window: what it has is what there is
             if st.get("state") == "CONNECTED":
@@ -730,7 +790,7 @@ class WhatsApp:
             else:
                 since = None
             await asyncio.sleep(0.4)
-        raise Problem("WhatsApp didn't connect" + (f" ({st['state'].lower()})" if st.get("state") else "") +
+        raise Problem(f"{self.acct.name} didn't connect" + (f" ({st['state'].lower()})" if st.get("state") else "") +
                       ". Try again in a minute")
 
     async def file(self, chat, mid, limit):
@@ -753,20 +813,56 @@ class WhatsApp:
             return None, WHY["failed"]
         return bytes(data), ""
 
+    async def send(self, chat, text):
+        """Send a reply you wrote to one of your chats: {"sent": True, "time"}.  The chat isn't opened and
+        isn't marked as read."""
+        text = reply_text(text)
+        try:
+            res = await self.ask("([c, t, w]) => window.__ideas.send(c, t, w)", [chat, text, SEND_WAIT * 1000]) or {}
+        except Exception as e:      # noqa: BLE001
+            raise Problem(NOT_SENT["unknown"]) from e
+        if not res.get("id"):
+            raise Problem(NOT_SENT.get(res.get("error"), NOT_SENT["failed"]))
+        return {"sent": True, "time": iso_time(res.get("t"))}
+
+
+NOT_SENT = {
+    "gone": "That chat isn't in WhatsApp any more.",
+    "changed": "WhatsApp Web has changed, and Ideas can't send from it until it's updated. Reply in WhatsApp for now.",
+    "pending": "WhatsApp hasn't confirmed it. It's waiting there and goes out when WhatsApp connects: look in "
+               "WhatsApp before you send it again.",
+    "failed": "WhatsApp didn't send it. Nothing went out: try again.",
+    "unknown": "WhatsApp closed before it confirmed. Look in WhatsApp before you send it again.",
+}
+
+
+def reply_text(text):
+    text = str(text or "").replace("\r\n", "\n").strip()
+    if not text:
+        raise Problem("Write something first")
+    if len(text) > REPLY_MAX:
+        raise Problem(f"That's too long for one message ({REPLY_MAX} characters at most)")
+    return text
+
 
 async def fetch_unread(w):
+    """(chats, guard, your number) of one account."""
     await w.start()
-    await w.ready()
+    st = await w.ready()
     rows = await w.ask("([n, k]) => window.__ideas.unread(n, k)", [MAX_CHATS, PAGE_SIZE])
-    chats = [c for c in map(chat_entry, rows or []) if c]
+    chats = []
+    for c in map(chat_entry, rows or []):
+        if c:
+            chats.append({**c, "id": join_id(w.acct.id, c["id"]), "account": w.acct.id})
     chats.sort(key=lambda c: c["time"], reverse=True)
     refused = await w.ask("() => window.__ideas.refused.slice()")
     return chats, {"placed": len(w.guard.get("placed") or ()), "missing": w.guard.get("missing") or [],
-                   "refused": sorted(set(refused or ()))}
+                   "refused": sorted(set(refused or ())), "live": bool(w.live)}, st.get("number") or ""
 
 
 class Reader:
-    """What --serve answers with: your recent chats, a chat's messages, their pictures.  Reads only."""
+    """What --serve answers with for one account: your recent chats, a chat's messages, their pictures.
+    Reads only, but for send()."""
 
     def __init__(self, wa):
         self.wa = wa
@@ -786,19 +882,26 @@ class Reader:
     async def chats(self):
         rows = await self.wa.ask("(n) => window.__ideas.chats(n)", RECENT_CHATS) or []
         self.rows = {r["id"]: r for r in rows}
-        return {"chats": [chat_row(r) for r in rows]}
+        return [chat_row(r) for r in rows]
 
-    async def messages(self, chat):
+    async def _known(self, chat):
         if chat not in self.rows:           # this reader was opened after the chats were listed
             await self.chats()
         if chat not in self.rows:
             raise Problem("That chat isn't in the list any more. Close this and open it again")
+
+    async def messages(self, chat):
+        await self._known(chat)
         res = await self.wa.ask("([c, n]) => window.__ideas.thread(c, n)", [chat, THREAD_SIZE])
         if not res:
             raise Problem("That chat isn't in the list any more. Close this and open it again")
         self.threads[chat] = res["messages"]
-        return {"chat": chat, "title": res.get("title") or "Chat", "kind": res.get("kind") or "chat",
+        return {"title": res.get("title") or "Chat", "kind": res.get("kind") or "chat",
                 "messages": thread_messages(res["messages"])}
+
+    async def send(self, chat, text):
+        await self._known(chat)
+        return await self.wa.send(chat, text)
 
     async def _find(self, chat, mid):
         if chat not in self.threads:
@@ -819,7 +922,7 @@ class Reader:
         m = await self._find(chat, mid)
         if n != 0 or not m.get("picture"):
             raise Problem("No such picture")
-        stem = os.path.join(self.cache, hashlib.sha256(f"{chat} {m['id']}".encode()).hexdigest()[:32])
+        stem = os.path.join(self.cache, hashlib.sha256(f"{self.wa.acct.id} {chat} {m['id']}".encode()).hexdigest()[:32])
         for _, ext, ctype in MEDIA_KINDS:
             if os.path.exists(f"{stem}.{ext}"):
                 return {"path": f"{stem}.{ext}", "type": ctype}
@@ -867,23 +970,80 @@ class Reader:
                 files.append(doc)
             out.append({**{k: v for k, v in shown[m["id"]].items() if k != "pictures"}, "files": files,
                         "saved": saved, "missed": (1 if m.get("picture") else 0) - len(saved)})
-        return {"chat": chat, "messages": out}
+        return {"messages": out}
+
+
+class Readers:
+    """What --serve answers with: every account's Reader, each opened when it's first needed and kept
+    until the end.  Outside, a chat's id says which account it's in (join_id)."""
+
+    def __init__(self, stack):
+        self.stack = stack
+        self.open = {}              # account id -> Reader
+        self.failed = {}            # account id -> why it couldn't be opened
+
+    @property
+    def borrowed(self):
+        return any(r.wa.borrowed for r in self.open.values())
+
+    async def of(self, aid):
+        if aid in self.open:
+            return self.open[aid]
+        if aid in self.failed:
+            raise Problem(self.failed[aid])
+        acct = account(aid)
+        one = contextlib.AsyncExitStack()
+        try:
+            reader = Reader(await one.enter_async_context(whatsapp(acct, lock_wait=60)))
+            await reader.start()
+        except BaseException as e:
+            await one.aclose()              # what was opened for it is closed again (an app comes back)
+            if isinstance(e, Problem):
+                self.failed[aid] = str(e)
+            raise
+        self.stack.push_async_exit(one)
+        self.open[aid] = reader
+        return reader
+
+    async def _chats(self, acct):
+        try:
+            rows = await (await self.of(acct.id)).chats()
+        except Problem as e:
+            return [], {"account": acct.id, "name": acct.name, "error": str(e)}
+        return [{**r, "id": join_id(acct.id, r["id"]), "account": acct.id} for r in rows], None
+
+    async def chats(self):
+        accts = accounts()
+        if not accts:
+            raise Problem(NO_ACCOUNT)
+        got = await asyncio.gather(*(self._chats(a) for a in accts))
+        rows = sorted((r for rs, _ in got for r in rs), key=lambda r: r["time"], reverse=True)
+        problems = [p for _, p in got if p]
+        if not rows and problems:
+            raise Problem(problems[0]["error"])
+        return {"chats": rows[:RECENT_CHATS], "accounts": [{"id": a.id, "name": a.name} for a in accts],
+                "problems": problems}
 
     async def answer(self, q):
         do = q.get("do")
         if do == "chats":
             return await self.chats()
+        cid = str(q.get("chat") or "")
+        aid, chat = split_id(cid)
+        reader = await self.of(aid or first_account().id)
         if do == "messages":
-            return await self.messages(str(q.get("chat") or ""))
+            return {"chat": cid, **(await reader.messages(chat))}
         if do == "picture":
             try:
                 n = int(q.get("i") or 0)
             except (TypeError, ValueError):
                 n = -1
-            return await self.picture(str(q.get("chat") or ""), q.get("id"), n)
+            return await reader.picture(chat, q.get("id"), n)
         if do == "take":
-            return await self.take(str(q.get("chat") or ""), list(q.get("ids") or ())[:THREAD_SIZE],
-                                   str(q.get("into") or ""))
+            return {"chat": cid, **(await reader.take(chat, list(q.get("ids") or ())[:THREAD_SIZE],
+                                                      str(q.get("into") or "")))}
+        if do == "send":
+            return await reader.send(chat, q.get("text"))
         raise Problem("Unknown question")
 
 
@@ -893,7 +1053,7 @@ def _write_private(path, data):
         f.write(data)
 
 
-# --------------------------------------------------------------------------- which WhatsApp to read
+# --------------------------------------------------------------------------- your accounts
 
 def _data_file():
     return os.environ.get("IDEAS_DATA") or os.path.join(
@@ -911,38 +1071,147 @@ def _settings():
 def signed_in(profile):
     """Does this Chrome user-data-dir hold a WhatsApp Web session?  (It keeps one in IndexedDB.)"""
     return os.path.isdir(os.path.join(profile, "Default", "IndexedDB",
-                                      "https_web.whatsapp.com_0.indexeddb.leveldb"))
+                                      f"https_{HOST}_0.indexeddb.leveldb"))
 
 
-def sources():
-    """The browsers Ideas could read right now, signed-in ones first: its own linked device, then any
-    everyday browser that's signed in to WhatsApp Web."""
+def is_ours(profile):
+    """Is this one of the profiles Ideas makes for its own linked devices?  (Only those are ever deleted.)"""
+    profile, first = os.path.abspath(profile), os.path.abspath(SELF_PROFILE)
+    return (os.path.dirname(profile) == os.path.dirname(first)
+            and re.fullmatch(re.escape(os.path.basename(first)) + r"(-[0-9a-f]{6})?", os.path.basename(profile)) is not None)
+
+
+class Account:
+    """One WhatsApp that Ideas reads.  own: a linked device of Ideas' (its profile is Ideas' to delete);
+    otherwise a browser you use yourself, which Ideas never signs out or deletes."""
+
+    def __init__(self, d):
+        self.id = str(d.get("id") or "")
+        self.name = str(d.get("name") or "").strip() or "WhatsApp"
+        self.profile = os.path.abspath(str(d.get("profile") or ""))
+        self.own = bool(d.get("own")) and is_ours(self.profile)
+        self.number = str(d.get("number") or "")
+
+    def as_dict(self):
+        return {"id": self.id, "name": self.name, "profile": self.profile, "own": self.own, "number": self.number}
+
+    @property
+    def usable(self):
+        """Is there something to read: a browser that's signed in, or a device of Ideas' that was linked?"""
+        if self.own:
+            return os.path.isdir(os.path.join(self.profile, "Default", "Local Storage"))
+        return signed_in(self.profile)
+
+    @property
+    def app(self):
+        """Is it a WhatsApp app (a launcher of its own), which Ideas closes and reopens to read?"""
+        return not self.own and launcher_of(self.profile) is not None
+
+
+def accounts(settings=None):
+    """Your WhatsApp accounts, in your order.  Before there could be several there was one, chosen with
+    whatsapp_profile (a browser's) or Ideas' own: that one is still found."""
+    s = _settings() if settings is None else settings
+    listed = s.get("whatsapp_accounts")
+    if isinstance(listed, list):
+        out = []
+        for d in listed:
+            if (isinstance(d, dict) and re.fullmatch(r"[0-9a-z]{1,12}", str(d.get("id") or "")) and d.get("profile")
+                    and d["id"] not in [a.id for a in out]):
+                out.append(Account(d))
+        return out
+    chosen = s.get("whatsapp_profile")
+    if chosen and os.path.abspath(chosen) != os.path.abspath(SELF_PROFILE):
+        return [Account({"id": FIRST, "name": source_name(chosen), "profile": chosen})]
+    if os.path.isdir(os.path.join(SELF_PROFILE, "Default", "Local Storage")):
+        return [Account({"id": FIRST, "name": "WhatsApp", "profile": SELF_PROFILE, "own": True})]
+    return []
+
+
+def account(aid, settings=None):
+    for a in accounts(settings):
+        if a.id == aid:
+            return a
+    raise Problem("That WhatsApp account isn't in Ideas any more.")
+
+
+def first_account():
+    accts = accounts()
+    if not accts:
+        raise Problem(NO_ACCOUNT)
+    return accts[0]
+
+
+def new_account(name, profile=None, taken=()):
+    """A new account, as it's kept in whatsapp_accounts.  No profile: a linked device of Ideas' own, in a
+    profile that's made when it's linked."""
+    aid = os.urandom(3).hex()
+    while aid in taken:
+        aid = os.urandom(3).hex()
+    if profile:
+        return {"id": aid, "name": name, "profile": os.path.abspath(profile), "own": False, "number": ""}
+    first_free = not os.path.exists(SELF_PROFILE) and not any(os.path.abspath(t) == os.path.abspath(SELF_PROFILE) for t in taken)
+    return {"id": aid, "name": name, "profile": SELF_PROFILE if first_free else f"{SELF_PROFILE}-{aid}", "own": True,
+            "number": ""}
+
+
+def launchers():
+    """The WhatsApp apps on this computer: launchers that open WhatsApp Web in a Chrome profile of their
+    own.  [{"name", "profile", "launcher"}]"""
     out = []
-    if signed_in(SELF_PROFILE) or os.path.isdir(os.path.join(SELF_PROFILE, "Default", "Local Storage")):
-        out.append({"key": "self", "name": "Ideas (its own device)", "profile": SELF_PROFILE,
-                    "self": True, "signed_in": signed_in(SELF_PROFILE)})
-    for key, name, profile in BROWSERS:
-        if os.path.isdir(os.path.join(profile, "Default")):
-            out.append({"key": key, "name": name, "profile": profile, "self": False,
-                        "signed_in": signed_in(profile)})
+    try:
+        names = sorted(os.listdir(LAUNCHER_DIR))
+    except OSError:
+        return out
+    for name in names:
+        if not name.endswith(".desktop"):
+            continue
+        path = os.path.join(LAUNCHER_DIR, name)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                lines = f.read(20000).split("\n")
+        except OSError:
+            continue
+        run = next((line[5:] for line in lines if line.startswith("Exec=")), "")
+        where = re.search(r'--user-data-dir=(?:"([^"]+)"|(\S+))', run)
+        if not where or HOST not in run or "chrom" not in os.path.basename(run.split(" ")[0]).lower():
+            continue
+        title = next((line[5:].strip() for line in lines if line.startswith("Name=")), "") or "WhatsApp"
+        out.append({"name": title, "profile": os.path.abspath(os.path.expanduser(where.group(1) or where.group(2))),
+                    "launcher": path})
     return out
 
 
-def source_of(profile):
-    for key, name, p in BROWSERS:
-        if os.path.abspath(p) == os.path.abspath(profile):
-            return key, name
-    return "self", "WhatsApp"
+def launcher_of(profile):
+    return next((x["launcher"] for x in launchers() if x["profile"] == os.path.abspath(profile)), None)
 
 
-def active():
-    """(profile, external, name) for the WhatsApp to read.  external: a browser you also use yourself, so
-    it's read only while its window is closed and is never signed out or deleted by Ideas."""
-    chosen = _settings().get("whatsapp_profile")
-    if chosen and os.path.abspath(chosen) != os.path.abspath(SELF_PROFILE):
-        return chosen, True, source_of(chosen)[1]
-    return SELF_PROFILE, False, "WhatsApp"
+def source_name(profile):
+    """What to call the WhatsApp in this browser profile."""
+    profile = os.path.abspath(profile)
+    for x in launchers():
+        if x["profile"] == profile:
+            return x["name"]
+    return next((name for name, p in BROWSERS if os.path.abspath(p) == profile), "WhatsApp")
 
+
+def sources(settings=None):
+    """WhatsApps you're already signed in to on this computer and haven't added yet: the WhatsApp apps,
+    then your everyday browsers.  [{"name", "profile", "app"}]  app: Ideas can close and reopen it to
+    read, so it can be read at any time; an everyday browser only while it's closed."""
+    have = {a.profile for a in accounts(settings)}
+    out = []
+    for x in launchers():
+        if x["profile"] not in have and signed_in(x["profile"]):
+            have.add(x["profile"])
+            out.append({"name": x["name"], "profile": x["profile"], "app": True})
+    for name, profile in BROWSERS:
+        if os.path.abspath(profile) not in have and signed_in(profile):
+            out.append({"name": name, "profile": os.path.abspath(profile), "app": False})
+    return out
+
+
+# --------------------------------------------------------------------------- a browser that's open
 
 def running(pid):
     """Is this process still going?  (One that has ended but hasn't been collected yet isn't.)"""
@@ -976,6 +1245,14 @@ def browser_on(profile):
     return (pid, argv) if argv else (None, [])
 
 
+def is_app(profile, argv):
+    """Is that browser nothing but a WhatsApp window on a profile of its own?  Such a one Ideas may close
+    and open again; anything else (your everyday browser, with its tabs) it never touches."""
+    profile = os.path.abspath(profile)
+    on_it = any(a.startswith("--user-data-dir=") and os.path.abspath(a.split("=", 1)[1]) == profile for a in argv)
+    return on_it and any(a.startswith("--app=") and HOST in a for a in argv)
+
+
 def live_allowed():
     """Have you said an app's open window may be read in place (and so be started with LIVE_FLAG)?"""
     return _settings().get("whatsapp_live") is True
@@ -984,7 +1261,7 @@ def live_allowed():
 def launcher_flag(profile, on):
     """Put LIVE_FLAG in the app's launcher, or take it out, so the app starts that way from the dock too.
     Called when you turn the setting on or off, never otherwise."""
-    path = LAUNCHERS.get(source_of(profile)[0])
+    path = launcher_of(profile)
     try:
         with open(path, encoding="utf-8") as f:
             lines = f.read().split("\n")
@@ -1010,7 +1287,7 @@ def live_port(profile):
     """The debugging port of the browser open on this profile, if it was started with one (LIVE_FLAG):
     Chrome writes it down in the profile."""
     _, argv = browser_on(profile)
-    if not live_allowed() or not any(a.startswith(LIVE_FLAG) for a in argv):
+    if not live_allowed() or not is_app(profile, argv) or not any(a.startswith(LIVE_FLAG) for a in argv):
         return 0
     try:
         with open(os.path.join(profile, "DevToolsActivePort"), encoding="utf-8") as f:
@@ -1022,9 +1299,9 @@ def live_port(profile):
 
 def close_app(profile, wait=20):
     """Ask the WhatsApp app open on this profile to quit, as closing its window does.  Its command line,
-    to open it again with (reopen_app), or None if it's still there."""
+    to open it again with (reopen_app), or None if it isn't one or is still there."""
     pid, argv = browser_on(profile)
-    if not pid or not any(os.path.abspath(profile) in a for a in argv):
+    if not pid or not is_app(profile, argv):
         return None
     try:
         os.kill(pid, signal.SIGTERM)
@@ -1053,20 +1330,11 @@ def reopen_app(argv):
 
 # --------------------------------------------------------------------------- the Chrome it runs in
 
-def has_profile():
-    """Is there a WhatsApp to read: a signed-in browser chosen, or its own device ever linked?"""
-    profile, external, _ = active()
-    if external:
-        return signed_in(profile)
-    return os.path.isdir(os.path.join(profile, "Default", "Local Storage"))
-
-
 @contextlib.contextmanager
-def profile_lock(timeout=240):
+def profile_lock(profile, timeout=240):
     """One Ideas-Chrome at a time per profile.  The lock file sits beside Ideas' own data (never inside a
     browser you use), keyed by the profile path, so fetching and the phone's reader take turns."""
     os.makedirs(orders.CACHE, exist_ok=True)
-    profile, _, _ = active()
     key = hashlib.sha256(os.path.abspath(profile).encode()).hexdigest()[:16]
     with open(os.path.join(orders.CACHE, f"whatsapp-{key}.lock"), "w") as f:
         deadline = time.time() + timeout
@@ -1084,34 +1352,30 @@ def profile_lock(timeout=240):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
-BORROWED = {"app": False}        # the Chrome that's running now had an app closed for it (see serve)
-
-
 @contextlib.asynccontextmanager
-async def chrome(must_exist=True):
-    """Chrome with no window on the chosen profile, as a Playwright context.  It's closed the way Chrome
+async def chrome(acct, must_exist=True, told=None):
+    """Chrome with no window on an account's profile, as a Playwright context.  It's closed the way Chrome
     closes, so what WhatsApp wrote down (its keys move on with every message) is kept.
 
     A browser you use yourself can't be open on its profile at the same time.  If it's a WhatsApp app
-    (APPS), it's closed for the moment and opened again afterwards.  Your everyday browser is never
-    closed: Busy."""
+    (is_app), it's closed for the moment and opened again afterwards (told["borrowed"] says so).  Your
+    everyday browser is never closed: Busy."""
     from playwright.async_api import async_playwright
-    profile, external, name = active()
-    reopen = None
-    if external:
+    profile, reopen = acct.profile, None
+    if not acct.own:
         if not signed_in(profile):
-            raise NotSignedIn(name)
+            raise NotSignedIn(acct.name)
         if in_use(profile):
-            if source_of(profile)[0] in APPS:
-                reopen = close_app(profile)
+            reopen = close_app(profile)
             if in_use(profile):
-                raise Busy(name)
+                raise Busy(acct.name)
     else:
-        if must_exist and not has_profile():
-            raise NotLinked()
+        if must_exist and not acct.usable:
+            raise NotLinked(acct.name)
         os.makedirs(profile, mode=0o700, exist_ok=True)
         os.chmod(profile, 0o700)
-    BORROWED["app"] = bool(reopen)
+    if told is not None:
+        told["borrowed"] = bool(reopen)
     proc = None
     try:
         proc, port = orders.start_chrome(orders.chrome_binary(""), show=False, profile=profile)
@@ -1138,12 +1402,11 @@ async def chrome(must_exist=True):
             reopen_app(reopen)
 
 
-async def _open_live():
-    """The open window of the browser you chose, if it can be asked in place."""
-    profile, external, _ = active()
-    if not (external and signed_in(profile) and in_use(profile)):
+async def _open_live(acct):
+    """The open window of an account's app, if it can be asked in place."""
+    if acct.own or not (signed_in(acct.profile) and in_use(acct.profile)):
         return None
-    port = live_port(profile)
+    port = live_port(acct.profile)
     if not port:
         return None
     try:
@@ -1153,33 +1416,57 @@ async def _open_live():
 
 
 @contextlib.asynccontextmanager
-async def whatsapp(lock_wait=240):
-    """A WhatsApp to ask (not yet started).  The open window of the browser you chose, read in place, when
+async def whatsapp(acct, lock_wait=240):
+    """An account's WhatsApp to ask (not yet started).  The open window of its app, asked in place, when
     there is one that allows it; otherwise a Chrome with no window on the profile, one at a time."""
-    live = await _open_live()
+    live = await _open_live(acct)
     if not live:
-        with profile_lock(timeout=lock_wait):
-            live = await _open_live()           # whoever had the profile before may have reopened the app
+        with profile_lock(acct.profile, timeout=lock_wait):
+            live = await _open_live(acct)       # whoever had the profile before may have reopened the app
             if not live:
-                async with chrome() as ctx:
-                    w = WhatsApp(ctx)
-                    w.borrowed = BORROWED["app"]
+                told = {}
+                async with chrome(acct, told=told) as ctx:
+                    w = WhatsApp(acct, ctx)
+                    w.borrowed = bool(told.get("borrowed"))
                     yield w
                 return
     try:
-        w = WhatsApp(live=live)
-        w.borrowed = False
-        yield w
+        yield WhatsApp(acct, live=live)
     finally:
         live.close()
 
 
 async def fetch_all():
-    async with whatsapp() as w:
-        chats, guard = await fetch_unread(w)
-        guard["live"] = bool(w.live)
-    return {"ok": True, "chats": chats, "guard": guard,
-            "fetched": dt.datetime.now().astimezone().isoformat(timespec="seconds")}
+    """Every account's unread chats.  One that can't be read doesn't stop the others; "read" says how
+    each went."""
+    accts = accounts()
+    if not accts:
+        return {"ok": False, "error": NO_ACCOUNT, "setup": True}
+    chats, read = [], []
+    for acct in accts:
+        one = {"id": acct.id, "name": acct.name, "ok": False}
+        try:
+            async with whatsapp(acct) as w:
+                got, guard, number = await fetch_unread(w)
+            one.update(ok=True, count=len(got), guard=guard, number=number)
+            chats += got
+        except NotLinked as e:
+            one.update(error=str(e), link=True)
+        except NotSignedIn as e:
+            one.update(error=str(e), signin=True)
+        except Busy as e:
+            one.update(error=str(e), busy=True)
+        except Problem as e:
+            one.update(error=str(e))
+        except Exception as e:      # noqa: BLE001 — the next account is still read
+            one.update(error=f"WhatsApp: {e}"[:300])
+        read.append(one)
+    chats.sort(key=lambda c: c["time"], reverse=True)
+    out = {"ok": any(r["ok"] for r in read), "chats": chats, "read": read,
+           "fetched": dt.datetime.now().astimezone().isoformat(timespec="seconds")}
+    if not out["ok"]:
+        out["error"] = read[0]["error"] if len(read) == 1 else " ".join(f"{r['name']}: {r['error']}" for r in read)
+    return out
 
 
 def say(out):
@@ -1194,20 +1481,22 @@ async def _stdin_lines():
     return lines
 
 
-async def link(wait=LINK_WAIT):
+async def link(acct, wait=LINK_WAIT):
     """--link: offer WhatsApp Web's code until it's scanned, then let your chats come over."""
+    if not acct.own:
+        raise Problem(f"{acct.name} is a browser of yours: sign in to WhatsApp Web there.")
     lines = await _stdin_lines()
     closed = asyncio.ensure_future(lines.read())           # ends when whoever asked goes away
-    with profile_lock(timeout=30):
-        async with chrome(must_exist=False) as ctx:
-            w = WhatsApp(ctx)
+    with profile_lock(acct.profile, timeout=30):
+        async with chrome(acct, must_exist=False) as ctx:
+            w = WhatsApp(acct, ctx)
             await w.start()
             deadline, shown, loaded = time.time() + wait, None, time.time()
             while True:
                 if closed.done():
                     return
                 if time.time() > deadline:
-                    say({"linked": False, "error": "The code wasn't scanned in time. Press Link to try again."})
+                    say({"linked": False, "error": "The code wasn't scanned in time. Try again."})
                     return
                 st = await w.state()
                 if st.get("state") == "CONNECTED":
@@ -1233,25 +1522,22 @@ async def link(wait=LINK_WAIT):
                 await asyncio.sleep(0.5)
             with contextlib.suppress(Exception):
                 await w.ask("() => window.__ideas.guard(true)")
-            say({"linked": True, "name": st.get("name") or "", "chats": count})
+            say({"linked": True, "name": st.get("name") or "", "number": st.get("number") or "", "chats": count})
 
 
 async def serve():
     """--serve: answer questions until nothing has been asked for IDLE seconds, or stdin closes.
-    The questions and answers are ideas_teams.serve's."""
+    The questions and answers are ideas_teams.serve's, with "send" as well."""
     lines = await _stdin_lines()
-    async with whatsapp(lock_wait=60) as w:
-        reader = Reader(w)
-        try:
-            await reader.start()
-        except Problem as e:
-            say({"ready": False, "error": str(e)})
-            return
+    if not accounts():
+        say({"ready": False, "error": NO_ACCOUNT})
+        return
+    async with contextlib.AsyncExitStack() as stack:
+        readers = Readers(stack)
         say({"ready": True})
-        idle = BORROWED_IDLE if w.borrowed else IDLE        # an app that was closed for this: back soon
         while True:
-            try:
-                line = await asyncio.wait_for(lines.readline(), idle)
+            try:        # an app that was closed for this comes back soon
+                line = await asyncio.wait_for(lines.readline(), BORROWED_IDLE if readers.borrowed else IDLE)
             except asyncio.TimeoutError:
                 break
             if not line:
@@ -1262,39 +1548,60 @@ async def serve():
             except (ValueError, AttributeError):
                 continue
             try:
-                say({"n": n, "ok": True, **(await reader.answer(q))})
+                say({"n": n, "ok": True, **(await readers.answer(q))})
             except Problem as e:
                 say({"n": n, "ok": False, "error": str(e)})
             except Exception as e:      # noqa: BLE001 — one question going wrong doesn't end the rest
                 say({"n": n, "ok": False, "error": f"WhatsApp: {e}"[:300]})
 
 
-async def unlink():
-    """--unlink: stop reading WhatsApp.  For Ideas' own linked device, sign it out (so it leaves Linked
-    Devices on your phone) and forget its profile.  A browser you use yourself is left completely alone:
-    it's your account, so Ideas never signs it out or deletes it — it just stops reading it."""
-    profile, external, _ = active()
+async def send_once():
+    """--send: {"chat", "text"} on stdin; that reply, sent."""
+    try:
+        q = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        q = {}
+    aid, chat = split_id(q.get("chat"))
+    text = reply_text(q.get("text"))
+    acct = account(aid) if aid else first_account()
+    async with whatsapp(acct, lock_wait=120) as w:
+        await w.start()
+        await w.ready()
+        return {"ok": True, **(await w.send(chat, text))}
+
+
+async def unlink(aid):
+    """--unlink: sign one of Ideas' own linked devices out (so it leaves Linked Devices on your phone)
+    and forget its profile.  A browser you use yourself is left completely alone: it's your account, so
+    Ideas never signs it out or deletes it — it just stops reading it."""
+    acct = account(aid)
     out = False
-    if not external and os.path.isdir(os.path.join(profile, "Default", "Local Storage")):
-        with profile_lock(timeout=30):
+    if acct.own and is_ours(acct.profile) and os.path.isdir(os.path.join(acct.profile, "Default", "Local Storage")):
+        with profile_lock(acct.profile, timeout=30):
             with contextlib.suppress(Exception):
-                async with chrome() as ctx:
-                    w = WhatsApp(ctx)
+                async with chrome(acct) as ctx:
+                    w = WhatsApp(acct, ctx)
                     await w.start()
                     await w.ready(wait=40)
                     out = bool(await w.ask("() => window.__ideas.logout()"))
                     await asyncio.sleep(3)
-            for _ in range(8):              # Chrome writes a last thing or two after it has gone
-                shutil.rmtree(profile, ignore_errors=True)
-                await asyncio.sleep(0.5)
-                if not os.path.exists(profile):
-                    break
-    shutil.rmtree(os.path.join(orders.CACHE, "whatsapp-media"), ignore_errors=True)
-    return {"ok": True, "signed_out": out, "external": external}
+            forget_profile(acct.profile)
+    return {"ok": True, "signed_out": out, "external": not acct.own}
 
 
-async def probe():
-    async with whatsapp(lock_wait=30) as w:
+def forget_profile(profile):
+    """Delete the profile of a device of Ideas' own.  Never anything else."""
+    if not is_ours(profile):
+        return
+    for _ in range(8):              # Chrome writes a last thing or two after it has gone
+        shutil.rmtree(profile, ignore_errors=True)
+        if not os.path.exists(profile):
+            break
+        time.sleep(0.5)
+
+
+async def probe(aid=""):
+    async with whatsapp(account(aid) if aid else first_account(), lock_wait=30) as w:
         await w.start()
         await w.ready()
         return {"ok": True, "live": bool(w.live), **(await w.ask("() => window.__ideas.probe()"))}
@@ -1306,41 +1613,46 @@ def _args(*more):
     return [orders.ensure_runtime(), "-I", os.path.abspath(__file__), *more]
 
 
-def run(timeout=240):
-    """Fetch in the runtime's Python (ideas_orders.ensure_runtime) and return the result.
-    {"ok": false, "error", "link": true} means Ideas' own device has to be linked first (start_link);
-    {"ok": false, "signin": true} means the browser Ideas was told to read isn't signed in."""
-    profile, external, name = active()
-    if external:
-        if not signed_in(profile):
-            return {"ok": False, "error": str(NotSignedIn(name)), "signin": True}
-    elif not has_profile():
-        return {"ok": False, "error": NOT_LINKED, "link": True}
+def run(timeout=420):
+    """Fetch in the runtime's Python (ideas_orders.ensure_runtime) and return the result (see the top).
+    {"ok": false, "setup": true}: no WhatsApp has been added yet."""
+    if not accounts():
+        return {"ok": False, "error": NO_ACCOUNT, "setup": True}
     return orders.run_child(_args(), timeout, "Reading WhatsApp failed")
 
 
-def start_link():
-    """Start --link; its stdout gives the lines described at the top.  Close its stdin to end it."""
-    p = subprocess.Popen(_args("--link"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                         text=True, start_new_session=True)
+def start_link(acct):
+    """Start --link for one of Ideas' own (as new_account() or Account.as_dict() give it: it needn't be
+    in your accounts yet); its stdout gives the lines described at the top.  Close its stdin to end it."""
+    p = subprocess.Popen(_args("--link", f"--new={json.dumps(acct)}"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, text=True, start_new_session=True)
     orders.CHILDREN.add(p)
     return p
 
 
-def run_unlink(timeout=90):
-    return orders.run_child(_args("--unlink"), timeout, "Unlinking WhatsApp failed")
+def run_unlink(aid, timeout=90):
+    return orders.run_child(_args("--unlink", f"--account={aid}"), timeout, "Unlinking WhatsApp failed")
+
+
+def run_send(chat, text, timeout=150):
+    """Send a reply (see WhatsApp.send): {"ok": true, "sent": true, "time"} | {"ok": false, "error"}."""
+    return orders.run_child(_args("--send"), timeout, "Sending to WhatsApp failed",
+                            said=json.dumps({"chat": chat, "text": text}))
 
 
 def main():
-    mode = next((a for a in sys.argv[1:] if a in ("--link", "--serve", "--unlink", "--probe")), "")
+    mode = next((a for a in sys.argv[1:] if a in ("--link", "--serve", "--unlink", "--probe", "--send")), "")
+    aid = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--account=")), "")
     try:
         if mode == "--link":
-            asyncio.run(link())
+            new = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--new=")), "")
+            asyncio.run(link(Account(json.loads(new)) if new else account(aid)))
             return
         if mode == "--serve":
             asyncio.run(serve())
             return
-        out = asyncio.run(unlink() if mode == "--unlink" else probe() if mode == "--probe" else fetch_all())
+        out = asyncio.run(unlink(aid) if mode == "--unlink" else probe(aid) if mode == "--probe"
+                          else send_once() if mode == "--send" else fetch_all())
     except NotLinked as e:
         out = {"ready": False, "linked": False, "ok": False, "error": str(e), "link": True}
     except NotSignedIn as e:

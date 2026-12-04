@@ -648,16 +648,17 @@ def ensure_runtime():
 CHILDREN = set()        # fetchers running right now (in the app), each in a process group of its own
 
 
-def run_child(args, timeout, failed):
+def run_child(args, timeout, failed, said=None):
     """Run a fetcher script and return the JSON object it prints.
 
     It runs in a process group of its own, with the Chrome it starts, so stop_children() (when Ideas
     quits) ends both: nothing is left running once Ideas is closed.
     """
-    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+                         stdin=subprocess.PIPE if said is not None else None)
     CHILDREN.add(p)
     try:
-        out, err = p.communicate(timeout=timeout)
+        out, err = p.communicate(said, timeout=timeout)       # said: what it's told on its stdin
     except subprocess.TimeoutExpired:
         _stop(p)
         p.communicate()
