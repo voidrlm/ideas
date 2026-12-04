@@ -786,7 +786,13 @@ function liftAgent(mate, s, x, y) {
     if (!crewDrag) return;
     const sc = $('#agents .scroll'), box = sc.getBoundingClientRect();
     const by = crewDrag.y < box.top + 90 ? -Math.ceil((box.top + 90 - crewDrag.y) / 7) : crewDrag.y > box.bottom - 110 ? Math.ceil((crewDrag.y - box.bottom + 110) / 7) : 0;
-    if (by) { sc.scrollTop += by; aimAgent(crewDrag.x, crewDrag.y); }
+    // (and along, when the tiles are a row across the top of a tablet)
+    const row = $('#sessions'), rb = row.getBoundingClientRect();
+    const along = row.scrollWidth <= row.clientWidth + 1 ? 0
+      : crewDrag.x < rb.left + 110 ? -Math.ceil((rb.left + 110 - crewDrag.x) / 9) : crewDrag.x > rb.right - 90 ? Math.ceil((crewDrag.x - rb.right + 90) / 9) : 0;
+    if (along) row.scrollLeft += along;
+    if (by) sc.scrollTop += by;
+    if (by || along) aimAgent(crewDrag.x, crewDrag.y);
     crewDrag.raf = requestAnimationFrame(edge);
   };
   crewDrag.raf = requestAnimationFrame(edge);
