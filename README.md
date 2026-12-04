@@ -365,18 +365,22 @@ notes. Its link button opens the newest message in Teams. It's fetched only when
 
 ## WhatsApp
 
-WhatsApp is off until you turn it on under **Preferences → Modules**. WhatsApp has no sign-in to borrow
-the way Teams does, and it only lets one copy of a device run at a time, so the WhatsApp list has a small
+WhatsApp is off until you turn it on under **Preferences → Modules**. The WhatsApp list has a small
 **Read WhatsApp from** menu in its heading for where Ideas should read your chats:
 
-- **A browser you already use** — **WhatsApp 2** or your main Chrome, whichever is signed in to WhatsApp
-  Web. Nothing to set up; Ideas reads that browser's own session. The catch: it can only read while that
-  browser's **own window is closed** (WhatsApp would log one of them out if both ran at once), so close
-  WhatsApp 2 before you press **Fetch**. Ideas never signs that account out or deletes anything — it's
-  your account, and it's left exactly as it was.
-- **Ideas' own device** — if you'd rather not close anything, pick this and press **Link…**: Ideas shows
-  the code WhatsApp Web would, and you scan it with your phone (WhatsApp → Settings → Linked Devices →
-  Link a Device). That's once; it then fetches any time, like WhatsApp Web on a second computer. The first
+- **A browser you already use**: **WhatsApp 2**, or your main Chrome, whichever is signed in to WhatsApp
+  Web. Nothing to set up, and nothing for you to do when you fetch, from the computer or from your phone.
+  If WhatsApp 2 is closed, Ideas reads its session in the background. If it's open, Ideas closes it for a
+  few seconds, reads, and opens it again (two copies at once would get one logged out). Ideas never signs
+  that account out or deletes anything. Your everyday Chrome is the exception: Ideas won't close that, so
+  WhatsApp can only be read from it while it's shut.
+  - *Without closing it at all:* the list's menu has **Read WhatsApp 2 Without Closing It…**. WhatsApp 2
+    is then started with Chrome's debugging port, and Ideas reads its open window in place, with code
+    that only reads. The port is reachable only from this computer, but any program running here as you
+    could use it to read and control WhatsApp 2, so it's off until you turn it on.
+- **Ideas' own device**: pick this and press **Link…**: Ideas shows the code WhatsApp Web would, and you
+  scan it with your phone (WhatsApp → Settings → Linked Devices → Link a Device). That's once; it then
+  fetches any time without touching your other windows, like WhatsApp Web on a second computer. The first
   fetch after linking takes up to a minute for your chats to come over from the phone.
 
 The WhatsApp list shows one entry per chat with messages you haven't read, newest first: who it's with (or

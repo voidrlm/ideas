@@ -49,25 +49,42 @@ import json
 import os
 import re
 import shutil
+import signal
+import socket
+import struct
 import subprocess
 import sys
 import time
+import urllib.parse
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # run with -I: find ideas_orders
 import ideas_orders as orders  # noqa: E402
 from ideas_orders import Problem  # noqa: E402
 
-# Ideas reads an existing WhatsApp Web that's already signed in, in a Chrome profile of its own (its own
-# linked device, set up once with --link) or in a browser you already use — WhatsApp 2, or your main
-# Chrome.  A browser you already use is read only while its own window is closed: WhatsApp lets one copy
-# of a device run at a time, so two at once would log one out.  Which profile is read is a setting
-# (whatsapp_profile, a user-data-dir); with none set, its own linked device if there is one, else the
-# first signed-in browser found.
+# Ideas reads a WhatsApp Web that's already signed in.  Which one is a setting (whatsapp_profile, a
+# Chrome user-data-dir):
+#   * a browser you already use: the WhatsApp 2 app, or your everyday Chrome.  WhatsApp lets one copy of a
+#     device run at a time, so Ideas never runs a second one beside it:
+#       - it's closed: a Chrome with no window is opened on its profile for the moment (chrome());
+#       - an app (APPS) that's open is closed, read the same way, and opened again as it was.  Your
+#         everyday browser is never closed (Busy);
+#       - only if you've turned it on (the setting whatsapp_live): the app is started with LIVE_FLAG, and
+#         its open window is read in place over Chrome's debugging port (Cdp), with code that only reads.
+#         That port lets any program running as you on this computer drive that window, which is why
+#         it's your choice and off until you make it;
+#     and it is never signed out or deleted by Ideas.
+#   * none set: a linked device of Ideas' own (SELF_PROFILE), set up once with --link.
 SELF_PROFILE = os.path.join(os.path.dirname(orders.RUNTIME), "whatsapp-chrome")
 URL = "https://web.whatsapp.com/"
 HOST = "web.whatsapp.com"
 HOME = os.path.expanduser("~")
 # Browsers that may already be signed in to WhatsApp Web: (key, name, user-data-dir).  "Default" profile.
+# APPS are the ones that are nothing but a WhatsApp window: Ideas may close and reopen such a one itself
+# (see chrome()), which it would never do to your everyday browser.
+APPS = ("whatsapp-2",)
+LAUNCHERS = {"whatsapp-2": os.path.join(HOME, ".local", "share", "applications", "whatsapp-2.desktop")}
+LIVE_FLAG = "--remote-debugging-port"     # with this, an open window can be read in place (see Cdp)
 BROWSERS = (
     ("whatsapp-2", "WhatsApp 2", os.path.join(HOME, ".local", "share", "whatsapp-2", "chrome")),
     ("chrome", "Google Chrome", os.path.join(HOME, ".config", "google-chrome")),
@@ -83,6 +100,7 @@ PAGE_SIZE = 50           # newest unread messages read per chat
 RECENT_CHATS = 200       # chats offered to choose from, newest first
 THREAD_SIZE = 60         # newest messages of the chat you open
 IDLE = 100               # seconds --serve stays open with nothing asked
+BORROWED_IDLE = 20       # the same, when an app had to be closed for it: it's opened again when this ends
 MEDIA_LIMIT = 12 << 20   # a picture
 DOC_LIMIT = 25 << 20     # a document bigger than this isn't fetched
 DOCS_AT_ONCE = 6         # documents fetched for the messages chosen at one time
@@ -108,10 +126,12 @@ class NotSignedIn(Problem):
 
 
 class Busy(Problem):
-    """That browser's own window is open, so WhatsApp won't let Ideas read it at the same time."""
+    """Your everyday browser is open on that profile, and Ideas doesn't close that: only one Chrome can
+    be on a profile, and WhatsApp allows one copy of a device."""
 
     def __init__(self, name="WhatsApp"):
-        super().__init__(f"{name} is open right now. Close its window, then fetch again.")
+        super().__init__(f"WhatsApp can't be read from {name} while {name} is open. Choose WhatsApp 2, or "
+                         "Ideas' own device, under Read WhatsApp from.")
 
 
 # What WhatsApp Web's own code is kept from doing, by module and function (see the top of this file).
@@ -131,11 +151,14 @@ REFUSE = {
 }
 SEEN_GUARD = "WAWebUpdateUnreadChatAction.sendSeen"
 
-# Runs in WhatsApp Web's page before its own code.  window.__ideas is what this file asks.
+# Runs in WhatsApp Web's page: before its own code in a Chrome of Ideas' (where the page is also told it's
+# in the background and the functions of REFUSE are replaced), or, LIVE, in the window of a browser you're
+# using, where nothing about the page is changed: it only gets window.__ideas, which reads.
 INIT_JS = r"""(() => {
-  if (location.hostname !== '__HOST__' || window.__ideas) return;
+  const LIVE = __LIVE__;
+  if (location.hostname !== '__HOST__' || (window.__ideas && !LIVE)) return;
   // The page believes it's in the background.
-  try {
+  if (!LIVE) try {
     Object.defineProperty(Document.prototype, 'visibilityState', { get: () => 'hidden', configurable: true });
     Object.defineProperty(Document.prototype, 'hidden', { get: () => true, configurable: true });
     Document.prototype.hasFocus = () => false;
@@ -172,6 +195,7 @@ INIT_JS = r"""(() => {
   // Replace the functions of REFUSE; force: also in modules WhatsApp hasn't run yet.
   function guard(force) {
     const placed = [], missing = [];
+    if (LIVE) return { placed, missing };           // your own window keeps working as it does
     if (typeof window.require !== 'function') return { placed, missing: ['require'] };
     for (const mod of Object.keys(REFUSE)) {
       const x = force ? req(mod) : got(mod);
@@ -193,7 +217,7 @@ INIT_JS = r"""(() => {
     }
     return { placed, missing };
   }
-  const watch = setInterval(() => { try { if (!guard(false).missing.length) clearInterval(watch); } catch (e) {} }, 150);
+  const watch = LIVE ? 0 : setInterval(() => { try { if (!guard(false).missing.length) clearInterval(watch); } catch (e) {} }, 150);
 
   // ---- reading
 
@@ -455,6 +479,7 @@ INIT_JS = r"""(() => {
     drop(key) { delete api.files[key]; },
     // This linked device, signed out: what Log Out does in WhatsApp Web.
     async logout() {
+      if (LIVE) return false;                       // never your own window
       const S = req('WAWebSocketModel');
       if (!S || !S.Socket || typeof S.Socket.logout !== 'function') return false;
       await within(S.Socket.logout(), 15000);
@@ -486,8 +511,9 @@ INIT_JS = r"""(() => {
 })();"""
 
 
-def init_js(host=None):
-    return INIT_JS.replace("__HOST__", host or HOST).replace("__REFUSE__", json.dumps(REFUSE))
+def init_js(host=None, live=False):
+    return (INIT_JS.replace("__HOST__", host or HOST).replace("__REFUSE__", json.dumps(REFUSE))
+            .replace("__LIVE__", "true" if live else "false"))
 
 
 # --------------------------------------------------------------------------- reading the answers
@@ -562,13 +588,110 @@ WHY = {"big": "it's too big", "once": "it can only be viewed once, on your phone
 
 # --------------------------------------------------------------------------- WhatsApp Web in Chrome
 
+class Cdp:
+    """WhatsApp Web's page in a browser window that's already open, asked over Chrome's debugging port.
+    The only thing ever sent is Runtime.evaluate, with code that reads: nothing that changes how the page
+    sees itself (a testing tool such as Playwright would tell it it's in focus, and a page in focus marks
+    what arrives in an open chat as seen)."""
+
+    def __init__(self, port, timeout=120):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}/json", timeout=5) as r:
+            pages = [t for t in json.load(r) if t.get("type") == "page" and t.get("webSocketDebuggerUrl")
+                     and urllib.parse.urlsplit(t.get("url") or "").hostname == HOST]
+        if not pages:
+            raise Problem("WhatsApp isn't open in that window")
+        u = urllib.parse.urlsplit(pages[0]["webSocketDebuggerUrl"])
+        self.sock = socket.create_connection(("127.0.0.1", u.port or port), timeout=10)
+        self.sock.settimeout(timeout)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.sock.sendall((f"GET {u.path} HTTP/1.1\r\nHost: 127.0.0.1:{u.port or port}\r\nUpgrade: websocket\r\n"
+                           f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            more = self.sock.recv(1)
+            if not more:
+                raise Problem("That window didn't answer")
+            head += more
+        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+            raise Problem("That window didn't answer")
+        self.n = 0
+
+    def _exactly(self, n):
+        out = bytearray()
+        while len(out) < n:
+            more = self.sock.recv(min(1 << 20, n - len(out)))
+            if not more:
+                raise Problem("That window was closed")
+            out += more
+        return bytes(out)
+
+    def _send(self, op, data):
+        mask, n = os.urandom(4), len(data)
+        head = bytes([0x80 | op]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + struct.pack(">H", n)
+                                     if n < 65536 else bytes([0x80 | 127]) + struct.pack(">Q", n))
+        body = bytes(b ^ mask[i % 4] for i, b in enumerate(data)) if n < 4096 else \
+            (int.from_bytes(data, "big") ^ int.from_bytes((mask * (n // 4 + 1))[:n], "big")).to_bytes(n, "big")
+        self.sock.sendall(head + mask + body)
+
+    def _message(self):
+        """The next whole text message."""
+        text = bytearray()
+        while True:
+            a, b = self._exactly(2)
+            n = b & 0x7F
+            if n == 126:
+                n = struct.unpack(">H", self._exactly(2))[0]
+            elif n == 127:
+                n = struct.unpack(">Q", self._exactly(8))[0]
+            data = self._exactly(n) if not b & 0x80 else None
+            if data is None:                    # a server never masks
+                raise Problem("That window was closed")
+            op = a & 0x0F
+            if op == 8:
+                raise Problem("That window was closed")
+            if op == 9:
+                self._send(10, data)
+                continue
+            if op in (0, 1):
+                text += data
+                if a & 0x80:
+                    return json.loads(text.decode("utf-8", "replace"))
+
+    def evaluate(self, js, arg=None):
+        """What page.evaluate gives: the value of the function `js` called with `arg`."""
+        self.n += 1
+        call = f"({js})({'' if arg is None else json.dumps(arg)})"
+        self._send(1, json.dumps({"id": self.n, "method": "Runtime.evaluate", "params": {
+            "expression": call, "awaitPromise": True, "returnByValue": True}}).encode())
+        while True:
+            m = self._message()
+            if m.get("id") != self.n:
+                continue
+            res = m.get("result") or {}
+            if m.get("error") or res.get("exceptionDetails"):
+                raise RuntimeError(str((res.get("exceptionDetails") or {}).get("text") or m.get("error"))[:200])
+            return (res.get("result") or {}).get("value")
+
+    def close(self):
+        with contextlib.suppress(OSError):
+            self.sock.close()
+
+
 class WhatsApp:
-    def __init__(self, ctx):
+    """WhatsApp Web, to ask.  ctx: a Chrome of Ideas' own (Playwright), which it opens the page in.
+    live: the window of a browser you're using (Cdp), which it only reads from."""
+
+    def __init__(self, ctx=None, live=None):
         self.ctx = ctx
+        self.live = live
         self.page = None
         self.guard = {}
 
     async def start(self):
+        if self.live:
+            await asyncio.to_thread(self.live.evaluate, f"() => {{ {init_js(live=True)}; return true; }}")
+            return
         await self.ctx.add_init_script(init_js())
         self.page = await self.ctx.new_page()
         try:
@@ -577,6 +700,8 @@ class WhatsApp:
             raise Problem("WhatsApp couldn't be reached. Check the internet connection") from e
 
     async def ask(self, js, arg=None):
+        if self.live:
+            return await asyncio.to_thread(self.live.evaluate, js, arg)
         return await self.page.evaluate(js, arg)
 
     async def state(self):
@@ -588,12 +713,14 @@ class WhatsApp:
     async def ready(self, wait=READY_WAIT):
         """Wait until WhatsApp is connected and has what arrived while it was closed.  If it asks for its
         code to be scanned, the session is gone: NotSignedIn for a browser you use, else NotLinked."""
-        deadline, since, st = time.time() + wait, None, {}
+        began, deadline, since, st = time.time(), time.time() + wait, None, {}
         while time.time() < deadline:
             st = await self.state()
             if st.get("qr") or st.get("state") in UNPAIRED:
                 _, external, name = active()
                 raise NotSignedIn(name) if external else NotLinked()
+            if self.live and st.get("chats") and (st.get("state") == "CONNECTED" or time.time() - began > 5):
+                return st                   # your own window: what it has is what there is
             if st.get("state") == "CONNECTED":
                 since = since or time.time()
                 on = time.time() - since
@@ -627,8 +754,7 @@ class WhatsApp:
         return bytes(data), ""
 
 
-async def fetch_unread(ctx):
-    w = WhatsApp(ctx)
+async def fetch_unread(w):
     await w.start()
     await w.ready()
     rows = await w.ask("([n, k]) => window.__ideas.unread(n, k)", [MAX_CHATS, PAGE_SIZE])
@@ -642,8 +768,8 @@ async def fetch_unread(ctx):
 class Reader:
     """What --serve answers with: your recent chats, a chat's messages, their pictures.  Reads only."""
 
-    def __init__(self, ctx):
-        self.wa = WhatsApp(ctx)
+    def __init__(self, wa):
+        self.wa = wa
         self.rows = {}              # the chats that were listed: nothing else is ever asked for
         self.threads = {}           # chat id -> its messages as last read (as the page gave them)
         self.cache = os.path.join(orders.CACHE, "whatsapp-media")
@@ -818,6 +944,15 @@ def active():
     return SELF_PROFILE, False, "WhatsApp"
 
 
+def running(pid):
+    """Is this process still going?  (One that has ended but hasn't been collected yet isn't.)"""
+    try:
+        with open(f"/proc/{int(pid)}/stat", encoding="utf-8", errors="replace") as f:
+            return f.read().rsplit(")", 1)[-1].split()[0] not in ("Z", "X")
+    except (OSError, ValueError, IndexError):
+        return False
+
+
 def in_use(profile):
     """Is a Chrome already open on this profile?  Its SingletonLock points at "<host>-<pid>"."""
     try:
@@ -825,15 +960,95 @@ def in_use(profile):
     except OSError:
         return False
     pid = target.rsplit("-", 1)[-1]
-    if not pid.isdigit():
-        return False
+    return pid.isdigit() and running(pid)
+
+
+def browser_on(profile):
+    """(pid, command line) of the browser that's open on this profile, or (None, [])."""
     try:
-        os.kill(int(pid), 0)
-    except ProcessLookupError:
+        pid = int(os.readlink(os.path.join(profile, "SingletonLock")).rsplit("-", 1)[-1])
+        if not running(pid):
+            return None, []
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
+    except (OSError, ValueError):
+        return None, []
+    return (pid, argv) if argv else (None, [])
+
+
+def live_allowed():
+    """Have you said an app's open window may be read in place (and so be started with LIVE_FLAG)?"""
+    return _settings().get("whatsapp_live") is True
+
+
+def launcher_flag(profile, on):
+    """Put LIVE_FLAG in the app's launcher, or take it out, so the app starts that way from the dock too.
+    Called when you turn the setting on or off, never otherwise."""
+    path = LAUNCHERS.get(source_of(profile)[0])
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    except (OSError, TypeError):
         return False
-    except PermissionError:
-        return True
+    out = []
+    for line in lines:
+        if line.startswith("Exec="):
+            parts = [a for a in line[5:].split(" ") if a and not a.startswith(LIVE_FLAG)]
+            if on and parts:
+                parts.insert(1, f"{LIVE_FLAG}=0")
+            line = "Exec=" + " ".join(parts)
+        out.append(line)
+    if out != lines:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("\n".join(out))
+        os.replace(tmp, path)
     return True
+
+
+def live_port(profile):
+    """The debugging port of the browser open on this profile, if it was started with one (LIVE_FLAG):
+    Chrome writes it down in the profile."""
+    _, argv = browser_on(profile)
+    if not live_allowed() or not any(a.startswith(LIVE_FLAG) for a in argv):
+        return 0
+    try:
+        with open(os.path.join(profile, "DevToolsActivePort"), encoding="utf-8") as f:
+            port = int(f.readline().strip())
+    except (OSError, ValueError):
+        return 0
+    return port if 0 < port < 65536 else 0
+
+
+def close_app(profile, wait=20):
+    """Ask the WhatsApp app open on this profile to quit, as closing its window does.  Its command line,
+    to open it again with (reopen_app), or None if it's still there."""
+    pid, argv = browser_on(profile)
+    if not pid or not any(os.path.abspath(profile) in a for a in argv):
+        return None
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return None
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        if not running(pid) and not in_use(profile):
+            return argv
+        time.sleep(0.25)
+    return None
+
+
+def reopen_app(argv):
+    """Open the app again as it was.  With LIVE_FLAG only if you've turned that on (then its open window
+    is read in place from now on, and doesn't have to be closed again)."""
+    argv = [a for a in argv if not a.startswith(LIVE_FLAG)]
+    if live_allowed():
+        argv = [argv[0], f"{LIVE_FLAG}=0", *argv[1:]]
+    if shutil.which("systemd-run"):         # in a unit of its own: it has to outlive this reader
+        argv = ["systemd-run", "--user", "--quiet", "--collect", "--", *argv]
+    with contextlib.suppress(OSError):
+        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
 
 
 # --------------------------------------------------------------------------- the Chrome it runs in
@@ -869,25 +1084,37 @@ def profile_lock(timeout=240):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
+BORROWED = {"app": False}        # the Chrome that's running now had an app closed for it (see serve)
+
+
 @contextlib.asynccontextmanager
 async def chrome(must_exist=True):
     """Chrome with no window on the chosen profile, as a Playwright context.  It's closed the way Chrome
-    closes, so what WhatsApp wrote down (its keys move on with every message) is kept.  A browser you use
-    yourself is only opened while its own window is closed."""
+    closes, so what WhatsApp wrote down (its keys move on with every message) is kept.
+
+    A browser you use yourself can't be open on its profile at the same time.  If it's a WhatsApp app
+    (APPS), it's closed for the moment and opened again afterwards.  Your everyday browser is never
+    closed: Busy."""
     from playwright.async_api import async_playwright
     profile, external, name = active()
+    reopen = None
     if external:
         if not signed_in(profile):
             raise NotSignedIn(name)
         if in_use(profile):
-            raise Busy(name)
+            if source_of(profile)[0] in APPS:
+                reopen = close_app(profile)
+            if in_use(profile):
+                raise Busy(name)
     else:
         if must_exist and not has_profile():
             raise NotLinked()
         os.makedirs(profile, mode=0o700, exist_ok=True)
         os.chmod(profile, 0o700)
-    proc, port = orders.start_chrome(orders.chrome_binary(""), show=False, profile=profile)
+    BORROWED["app"] = bool(reopen)
+    proc = None
     try:
+        proc, port = orders.start_chrome(orders.chrome_binary(""), show=False, profile=profile)
         async with async_playwright() as p:
             browser = await p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
             try:
@@ -896,17 +1123,61 @@ async def chrome(must_exist=True):
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(browser.close(), 10)
     finally:
-        proc.terminate()
-        try:
-            proc.wait(10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        if proc:
+            proc.terminate()
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(5)
+        if reopen:
+            for _ in range(20):             # Chrome lets go of the profile a moment after it has gone
+                if not in_use(profile):
+                    break
+                time.sleep(0.25)
+            reopen_app(reopen)
+
+
+async def _open_live():
+    """The open window of the browser you chose, if it can be asked in place."""
+    profile, external, _ = active()
+    if not (external and signed_in(profile) and in_use(profile)):
+        return None
+    port = live_port(profile)
+    if not port:
+        return None
+    try:
+        return await asyncio.to_thread(Cdp, port)
+    except (Problem, OSError, ValueError):
+        return None
+
+
+@contextlib.asynccontextmanager
+async def whatsapp(lock_wait=240):
+    """A WhatsApp to ask (not yet started).  The open window of the browser you chose, read in place, when
+    there is one that allows it; otherwise a Chrome with no window on the profile, one at a time."""
+    live = await _open_live()
+    if not live:
+        with profile_lock(timeout=lock_wait):
+            live = await _open_live()           # whoever had the profile before may have reopened the app
+            if not live:
+                async with chrome() as ctx:
+                    w = WhatsApp(ctx)
+                    w.borrowed = BORROWED["app"]
+                    yield w
+                return
+    try:
+        w = WhatsApp(live=live)
+        w.borrowed = False
+        yield w
+    finally:
+        live.close()
 
 
 async def fetch_all():
-    with profile_lock():
-        async with chrome() as ctx:
-            chats, guard = await fetch_unread(ctx)
+    async with whatsapp() as w:
+        chats, guard = await fetch_unread(w)
+        guard["live"] = bool(w.live)
     return {"ok": True, "chats": chats, "guard": guard,
             "fetched": dt.datetime.now().astimezone().isoformat(timespec="seconds")}
 
@@ -969,33 +1240,33 @@ async def serve():
     """--serve: answer questions until nothing has been asked for IDLE seconds, or stdin closes.
     The questions and answers are ideas_teams.serve's."""
     lines = await _stdin_lines()
-    with profile_lock(timeout=60):
-        async with chrome() as ctx:
-            reader = Reader(ctx)
+    async with whatsapp(lock_wait=60) as w:
+        reader = Reader(w)
+        try:
+            await reader.start()
+        except Problem as e:
+            say({"ready": False, "error": str(e)})
+            return
+        say({"ready": True})
+        idle = BORROWED_IDLE if w.borrowed else IDLE        # an app that was closed for this: back soon
+        while True:
             try:
-                await reader.start()
+                line = await asyncio.wait_for(lines.readline(), idle)
+            except asyncio.TimeoutError:
+                break
+            if not line:
+                break
+            try:
+                q = json.loads(line)
+                n = q.get("n")
+            except (ValueError, AttributeError):
+                continue
+            try:
+                say({"n": n, "ok": True, **(await reader.answer(q))})
             except Problem as e:
-                say({"ready": False, "error": str(e)})
-                return
-            say({"ready": True})
-            while True:
-                try:
-                    line = await asyncio.wait_for(lines.readline(), IDLE)
-                except asyncio.TimeoutError:
-                    break
-                if not line:
-                    break
-                try:
-                    q = json.loads(line)
-                    n = q.get("n")
-                except (ValueError, AttributeError):
-                    continue
-                try:
-                    say({"n": n, "ok": True, **(await reader.answer(q))})
-                except Problem as e:
-                    say({"n": n, "ok": False, "error": str(e)})
-                except Exception as e:      # noqa: BLE001 — one question going wrong doesn't end the rest
-                    say({"n": n, "ok": False, "error": f"WhatsApp: {e}"[:300]})
+                say({"n": n, "ok": False, "error": str(e)})
+            except Exception as e:      # noqa: BLE001 — one question going wrong doesn't end the rest
+                say({"n": n, "ok": False, "error": f"WhatsApp: {e}"[:300]})
 
 
 async def unlink():
@@ -1023,12 +1294,10 @@ async def unlink():
 
 
 async def probe():
-    with profile_lock(timeout=30):
-        async with chrome() as ctx:
-            w = WhatsApp(ctx)
-            await w.start()
-            await w.ready()
-            return {"ok": True, **(await w.ask("() => window.__ideas.probe()"))}
+    async with whatsapp(lock_wait=30) as w:
+        await w.start()
+        await w.ready()
+        return {"ok": True, "live": bool(w.live), **(await w.ask("() => window.__ideas.probe()"))}
 
 
 # --------------------------------------------------------------------------- called by the app

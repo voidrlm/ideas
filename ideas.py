@@ -857,6 +857,7 @@ class MainWindow(Adw.ApplicationWindow):
         add("whatsapp-link", lambda *a: self.link_whatsapp())
         add("whatsapp-unlink", lambda *a: self.unlink_whatsapp())
         add("whatsapp-source", lambda a, v: self._pick_whatsapp_source(v.get_string()), "s")
+        add("whatsapp-live", lambda *a: self.toggle_whatsapp_live())
         add("icloud-fetch", lambda *a: self.fetch_icloud(manual=True))
         add("ms-account", lambda a, v: self.pick_ms_account(v.get_string()), "s")
         add("item-web", lambda a, v: self.open_item_page(v.get_string()), "s")
@@ -1405,6 +1406,10 @@ class MainWindow(Adw.ApplicationWindow):
             elif not external:
                 wa.append("Link WhatsApp…", "win.whatsapp-link")
             wa.append_submenu("Read WhatsApp from", self._whatsapp_source_menu())
+            profile, _, name = self.whatsapp_source()
+            if external and whatsapp.source_of(profile)[0] in whatsapp.APPS:
+                wa.append(f"Close {name} to Read It" if whatsapp.live_allowed() else f"Read {name} Without Closing It…",
+                          "win.whatsapp-live")
             if not external and whatsapp.has_profile():
                 wa.append("Unlink Ideas' device…", "win.whatsapp-unlink")
             menu.append_section(None, wa)
@@ -2614,6 +2619,35 @@ class MainWindow(Adw.ApplicationWindow):
         elif self.whatsapp_ready() and not self.whatsapp_busy:
             self.fetch_whatsapp(manual=True)
 
+    def toggle_whatsapp_live(self):
+        """Whether the WhatsApp app's open window is read in place (it's then started with Chrome's
+        debugging port) or closed for a moment each time.  Turning it on is a choice about this computer,
+        so it's asked."""
+        profile, external, name = self.whatsapp_source()
+        if not external or whatsapp.source_of(profile)[0] not in whatsapp.APPS:
+            return
+
+        def set_to(on):
+            self.store.set_setting("whatsapp_live", on)
+            whatsapp.launcher_flag(profile, on)
+            self.toast(f"{name} is read without being closed, after one last time" if on
+                       else f"{name} is closed for a moment when it's read, from the next time it's opened")
+            self.refresh(sidebar=False)
+        if whatsapp.live_allowed():
+            set_to(False)
+            return
+        d = Adw.AlertDialog(
+            heading=f"Read {name} without closing it?",
+            body=f"When {name} is open, Ideas closes it for a few seconds to read your chats and opens it again. "
+                 f"It can read the open window instead, if {name} is started with Chrome's debugging port.\n\n"
+                 f"That port is only reachable from this computer, but any program running here as you could "
+                 f"use it to read and control {name}. Turn it on only if you're fine with that.")
+        d.add_response("cancel", "Cancel")
+        d.add_response("on", "Turn On")
+        d.set_close_response("cancel")
+        d.connect("response", lambda _d, r: set_to(True) if r == "on" else None)
+        d.present(self)
+
     def _render_whatsapp_head(self, has_items):
         """The WhatsApp list's heading: which WhatsApp it reads, Fetch (or Link, for its own unlinked
         device), and why the last fetch failed or what to do first."""
@@ -2639,15 +2673,12 @@ class MainWindow(Adw.ApplicationWindow):
                     "another WhatsApp above.")
         elif not external and not ready:
             hint = ("Link Ideas to WhatsApp once, by scanning a code with your phone as you would for WhatsApp "
-                    "Web — or choose WhatsApp 2 above to read a browser you already use. Your unread chats then "
-                    "come in here without being marked as read.")
+                    "Web, or choose a WhatsApp you're already signed in to above. Your unread chats then come "
+                    "in here without being marked as read.")
         elif self.whatsapp_error:
             hint = self.whatsapp_error
         elif has_items or self.whatsapp_busy:
             return
-        elif external:
-            hint = (f"Close {name}'s own window, then press Fetch. (WhatsApp allows one copy of a device at a "
-                    "time.) Your unread chats come in without being marked as read.")
         elif when:
             hint = "No unread chats. Add a to-do of your own above."
         else:
